@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import re
 import threading
 import urllib.request
 from datetime import date, datetime
@@ -96,6 +97,15 @@ def ensure_logos(data_dir: Path) -> None:
             vault.log_event("⚠️", "logo not saved", f"{store} · {ex}", store)
 
 
+LOGO_SLUGS: set[str] = set()   # stores whose logo file exists; set by page() so cards can show the logo without a 404 (ponytail: module global, same value on every request)
+
+
+def pill(store: str) -> str:
+    """Store chip: its logo (when saved) in a white tile, then the name."""
+    lg = f'<img class="pill-logo" src="/logo/{slug(store)}" alt="">' if slug(store) in LOGO_SLUGS else ""
+    return f'<span class="pill">{lg}{esc(store)}</span>'
+
+
 def logo_img(data_dir: Path, store: str, cls: str) -> str:
     if logo_file(data_dir, store):
         return f'<img class="{cls}" src="/logo/{slug(store)}" alt="{esc(store)} logo">'
@@ -164,9 +174,12 @@ def photo(r: dict, cls: str, em: str) -> str:
 def cell(r: dict, label: str, brands: list[str], em: str) -> str:
     """One product card, all of it one big link: photo | store, name, big price, deal chip + per-100g."""
     dl = deal_text(r)
-    return (f'<a class="cell" href="{esc(safe_url(r["url"]))}" target="_blank" rel="noopener" style="--store:{STORE_COLOR.get(r["store"], "#555")}">'
-            f'{photo(r, "cell-img", em)}<span class="cell-body">'
-            f'<span class="cell-top"><span class="pill">{esc(r["store"])}</span><span class="cell-label">{esc(label)}</span></span>'
+    pct = round(100 * (r["was"] - r["price"]) / r["was"]) if r.get("was") and r.get("price") and r["was"] > r["price"] else 0
+    return (f'<a class="cell" data-store="{esc(r["store"])}" href="{esc(safe_url(r["url"]))}" target="_blank" rel="noopener" '
+            f'style="--store:{STORE_COLOR.get(r["store"], "#555")}">'
+            + (f'<span class="burst" aria-hidden="true">-{pct}%</span>' if pct else "")
+            + f'{photo(r, "cell-img", em)}<span class="cell-body">'
+            f'<span class="cell-top">{pill(r["store"])}<span class="cell-label">{esc(label)}</span></span>'
             f'<span class="cell-name">{"★ " if cards.is_brand(r, brands) else ""}{esc(r["name"])}</span>'
             f'<span class="cell-price">{cards.money(r["price"])}</span>'
             f'<span class="cell-meta">' + (f'<b>{esc(dl)}</b>' if dl else "") + f'<i>{esc(cards.unit(r))}</i></span></span></a>')
@@ -181,6 +194,10 @@ def grid_html(cells: list[str], cls: str = "grid", show: int = SHOW) -> str:
     return out
 
 
+def logo_img_slug(store: str, cls: str) -> str:
+    return f'<img class="{cls}" src="/logo/{slug(store)}" alt="{esc(store)} logo">' if slug(store) in LOGO_SLUGS else ""
+
+
 def tag_html(w: dict, d: dict, brands: list[str], em: str, kicker: str = "Best value") -> str:
     dl = deal_text(w)
     url = esc(safe_url(w["url"]))
@@ -189,10 +206,12 @@ def tag_html(w: dict, d: dict, brands: list[str], em: str, kicker: str = "Best v
             f'{photo(w, "tag-img", em)}'
             f'<span class="tag-kicker">{esc(kicker)}{" · ★ trusted brand" if cards.is_brand(w, brands) else ""}</span>'
             f'<span class="tag-name">{esc(w["name"])}</span>'
-            f'<span class="tag-price">{cards.money(w["price"])}</span>'
+            f'<span class="tag-price" data-count="{w["price"]:.2f}">{cards.money(w["price"])}</span>'
             f'<span class="tag-unit">{esc(cards.unit(w))} {change(w.get("unit_price"), d.get("prev"))}</span>'
             + (f'<span class="tag-deal">🏷 {esc(dl)}</span>' if dl else "")
-            + f'<span class="btn">Open at {esc(w["store"])} <span aria-hidden="true">→</span></span></a></div>')
+            + f'<span class="btn">Open at {esc(w["store"])} <span aria-hidden="true">→</span></span></a>'
+            f'{logo_img_slug(w["store"], "tag-logo")}'
+            '<button type="button" class="why" data-how="best" aria-label="How is this price chosen?">i</button></div>')
 
 
 def nav_buttons(prev: tuple[str, str] | None, nxt: tuple[str, str] | None) -> str:
@@ -201,8 +220,8 @@ def nav_buttons(prev: tuple[str, str] | None, nxt: tuple[str, str] | None) -> st
     return out + (f'<a class="step" href="#{nxt[0]}">{esc(nxt[1])} ›</a>' if nxt else '<span></span>')
 
 
-def panel(pid: str, em: str, title: str, zh: str, sub: str, body: str, steps: str, extra_cls: str = "", logo: str = "") -> str:
-    return (f'<section class="panel {extra_cls}" id="{pid}" aria-label="{esc(title)}"><header class="ph">'
+def panel(pid: str, em: str, title: str, zh: str, sub: str, body: str, steps: str, extra_cls: str = "", logo: str = "", style: str = "") -> str:
+    return (f'<section class="panel {extra_cls}" id="{pid}" aria-label="{esc(title)}"{style}><header class="ph">'
             + (logo or f'<span class="stamp" aria-hidden="true">{em}</span>') + '<div class="ph-t">'
             f'<h2>{esc(title)}<span class="zh">{esc(zh)}</span></h2>'
             f'<div class="ph-sub">{sub}</div></div><nav class="steps">{steps}</nav></header>{body}</section>')
@@ -219,16 +238,17 @@ def staple_panel(pid: str, staple: str, d: dict | None, brands: list[str], steps
     items = [(o, "best here") for o in d["others"]] + ([(d["deal"], "on offer")] if d["deal"] else [])
     items += [(r, f"#{n}") for n, r in enumerate(d["more"], len(items) + 2)]
     grid = grid_html([cell(r, label, brands, em) for r, label in items], "grid one")
-    sub = head + f'Compared {d["count"]} products · cheapest per 100g / 100ml / piece first'
+    sub = head + (f'Compared <button type="button" class="num" data-how="compared" data-count="{d["count"]}">{d["count"]}</button> products'
+                  f' · cheapest per 100g / 100ml / piece first <span class="asof">· prices from {date.fromisoformat(d["day"]):%a %d %b}</span>')
     if d["stock"]:
-        sub += f' <span class="stock">💰 Stock up: cheapest in 8 weeks (was {cards.money(d["low"])}{esc(w["unit"])})</span>'
+        sub += f' <button type="button" class="stock" data-how="stock">💰 Stock up: cheapest in 8 weeks (was {cards.money(d["low"])}{esc(w["unit"])})</button>'
     return panel(pid, em, staple.title(), zh, sub, f'<div class="shelf">{tag_html(w, d, brands, em)}<div>{grid}</div></div>', steps, "panel-scroll")
 
 
 def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], steps: str) -> str:
     """Every current promotion on the staples that is in the same ballpark as the best value (no egg white under eggs),
     grouped under one heading per staple; inside a group new ones (first seen today) first, then the biggest saving."""
-    seen, groups, n_new, stores = set(), [], 0, set()
+    seen, groups, n_new, stores, top = set(), [], 0, set(), 0   # top = biggest saving, in percent
     for s_ in staples:
         d, items = datas.get(s_), []
         for r in (d["rows"] if d else []):
@@ -236,6 +256,7 @@ def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], 
                 seen.add(r["url"])
                 saving = (r["was"] - r["price"]) / r["was"] if r["was"] else 0
                 items.append((r["url"] not in new_urls, -saving, r))
+                top = max(top, round(100 * saving))
         if items:
             items.sort(key=lambda t: t[:2])
             groups.append((s_, items))
@@ -250,7 +271,11 @@ def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], 
         f'<h3 class="grp">{em(s_)} {esc(s_.title())}<small>{len(items)} on offer</small></h3>'
         + grid_html([cell(r, "🆕 new today" if not old else "", cfg["brands"].get(s_, []), em(s_)) for old, _, r in items], "grid")
         for s_, items in groups)
-    body = (f'<div class="shelf shelf-store"><div>{cells}</div></div>' if cells
+    stat = lambda key, n, label, suf="": (   # noqa: E731  a headline number: counts up, click to see how it is made
+        f'<button type="button" class="stat" data-how="{key}"><b data-count="{n}">{n}{suf}</b><span>{label}</span></button>')
+    stats = (f'<div class="stats">{stat("promos", total, "on offer")}{stat("new", n_new, "new today")}'
+             f'{stat("top", top, "biggest saving", "%")}{stat("stores", len(order), "supermarkets")}</div>') if cells else ""
+    body = (f'{stats}<div class="shelf shelf-store"><div>{cells}</div></div>' if cells
             else '<p class="empty">No promotions on your staples right now. New ones show here within a few hours.</p>')
     return panel("promo", "🏷", "Promotions", "促销", sub, body, steps, "panel-scroll")
 
@@ -283,11 +308,18 @@ def load_flyers(path: Path) -> dict:
         return {}
 
 
+def flyers_saved(path: Path) -> datetime | None:
+    try:
+        return datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["saved"])
+    except Exception:   # noqa: BLE001
+        return None
+
+
 def flyer_card(it: dict, src: str = "") -> str:
     r = it.get("row") or {}
     price = f'<b>{cards.money(r["price"])}</b>' if r.get("price") is not None else ""
     return (f'<a class="flyer" href="{esc(safe_url(it.get("url", "")))}" target="_blank" rel="noopener" '
-            f'style="--store:{STORE_COLOR.get(it.get("store"), "#555")}"><span class="pill">{esc(it.get("store", src))}</span>'
+            f'data-store="{esc(it.get("store", src))}" style="--store:{STORE_COLOR.get(it.get("store"), "#555")}">{pill(it.get("store", src))}'
             f'<span class="flyer-title">{esc(it.get("title", "")[:90])}</span>'
             f'<span class="flyer-detail">{price} {esc(it.get("detail") or "")}</span></a>')
 
@@ -305,7 +337,9 @@ def store_panel(pid: str, store: str, staples: list[str], datas: dict, cfg: dict
             label = f"🏆 {s}" if b is d["winner"] else s   # the subtitle explains 🏆
             cells.append(cell(b, label, cfg["brands"].get(s, []), cards.EMOJI.get(s, "🛒")))
     if cells:
-        sub = f"Best value at {esc(store)} for each staple · 🏆 = cheapest of all the stores"
+        got = max((r["day"] for s in staples for r in (datas.get(s) or {"rows": []})["rows"] if r["store"] == store), default="")
+        sub = (f"Best value at {esc(store)} for each staple · 🏆 = cheapest of all the stores"
+               + (f' <span class="asof">· read {date.fromisoformat(got):%a %d %b}</span>' if got else ""))
         body = f'<div class="shelf shelf-store"><div>{grid_html(cells)}</div></div>'
         extra = ""
     else:
@@ -316,18 +350,22 @@ def store_panel(pid: str, store: str, staples: list[str], datas: dict, cfg: dict
                 else '<p class="empty">No flyer deals read for this store this week.</p>')
         body += f'<p><a class="shop" href="{esc(safe_url(shop))}" target="_blank" rel="noopener">Visit {esc(store)} online →</a></p>'
         extra = "panel-scroll"
-    return panel(pid, "", store, "", sub, body, steps, extra, logo=logo_img(data_dir, store, "ph-logo"))
+    return panel(pid, "", store, "", sub, body, steps, extra, logo=logo_img(data_dir, store, "ph-logo"),
+                 style=f' style="--store:{STORE_COLOR.get(store, "#555")}"')
 
 
-def flyers_panel(sections: dict, steps: str) -> str:
+def flyers_panel(sections: dict, steps: str, saved: datetime | None = None) -> str:
     out = [flyer_card(it, src) for src, items in sections.items() for it in ([i for i in items if i.get("staple")][:8] or items[:4])]
     body = f'<div class="flyer-grid">{"".join(out)}</div>' if out else '<p class="empty">No flyer promos read yet today.</p>'
-    return panel("flyers", "📰", "This week's flyers", "本周传单", "Promotions from FairPrice, Sheng Siong, Giant and singpromos",
+    return panel("flyers", "📰", "This week's flyers", "本周传单", "Promotions from FairPrice, Sheng Siong, Giant and singpromos"
+                 + (f' <span class="asof">· read {saved:%a %d %b %H:%M}</span>' if saved else ""),
                  body, steps, "panel-scroll")
 
 
 def page(data_dir: Path) -> str:
     st = Store(data_dir)
+    LOGO_SLUGS.clear()
+    LOGO_SLUGS.update(slug(x) for x in STORE_INFO if logo_file(data_dir, x))
     try:
         cfg = st.config()
         today = datetime.now(cards.TZ).date()
@@ -366,21 +404,19 @@ def page(data_dir: Path) -> str:
             side.append((f"s{i}", cards.EMOJI.get(s, "🛒"), s.title(), " 💰" if d and d["stock"] else ""))
         for k, x in enumerate(stores, len(fitems) + len(staples) + 2):
             panels.append(store_panel(store_ids[x], x, staples, datas, cfg, flyer_by_store.get(x, []), steps(k), data_dir))
-        panels.append(flyers_panel(sections, steps(len(order) - 1)))
+        panels.append(flyers_panel(sections, steps(len(order) - 1), flyers_saved(data_dir / "flyers.json")))
     finally:
         st.db.close()
-    nav = ('<a href="#promo" class="side-top">🏷 Promotions</a><a href="#top" class="side-top">🔥 Most bought</a>'
-           # one dropdown per festival (native <details>: works without script); its items stay folded away until opened
-           + "".join(f'<details class="fest"><summary><span>{em} {esc(name)}<small>{day:%a %d %b} · {len(items)} items</small></span></summary>'
-                     + "".join(f'<a href="#{pid}">{esc(t.title())}</a>' for pid, t in items) + '</details>'
-                     for (name, em, day), items in fside.items())
-           + ('<span class="side-h">Every day</span>' if fside else "")
-           + "".join(f'<a href="#{pid}">{em} {esc(t)}{badge}</a>' for pid, em, t, badge in side)
-           + '<span class="side-h">By supermarket</span>'
-           + "".join(f'<a href="#{store_ids[x]}" class="side-store" title="{esc(x)}">'
-                     + (logo_img(data_dir, x, "side-word") if x in WORDMARK and logo_file(data_dir, x)
-                        else f'{logo_img(data_dir, x, "side-logo")} {esc(x)}') + '</a>' for x in stores)
-           + '<span class="side-h">More</span><a href="#flyers">📰 Flyers</a>')
+    tile = lambda pid, em, label, sub="", cls="": (   # noqa: E731  one aisle sign in the ribbon
+        f'<a href="#{pid}" class="aisle {cls}"><span class="a-em" aria-hidden="true">{em}</span><span class="a-l">{esc(label)}'
+        + (f'<small>{esc(sub)}</small>' if sub else "") + '</span></a>')
+    aisles = (tile("promo", "🏷", "Deals", cls="hot") + tile("top", "🔥", "Top sellers", cls="hot")
+              + "".join(tile(pid, em, t.title(), name, "fest") for (name, em, _), items in fside.items() for pid, t in items)
+              + "".join(tile(pid, em, t, "stock up" if badge else "") for pid, em, t, badge in side)
+              + tile("flyers", "📰", "Flyers"))
+    shops = "".join(
+        f'<a href="#{store_ids[x]}" class="shop-tile" title="{esc(x)}" style="--store:{STORE_COLOR.get(x, "#555")}">'
+        f'{logo_img(data_dir, x, "s-logo")}<span>{esc(x)}</span></a>' for x in stores)
     now = datetime.now(cards.TZ)
     checked = date.fromisoformat(last) if last else None
     fresh = f"Prices checked {checked.strftime('%a %d %b')}" if checked else "No prices yet"
@@ -392,8 +428,17 @@ def page(data_dir: Path) -> str:
     elif now.hour >= 10:   # the 08:00 update (with its retries) should be done by now
         fresh = (f'<span class="stale">⚠ Not updated today yet · last update {daily:%a %d %b %H:%M}</span>' if daily
                  else f'<span class="stale">⚠ Not updated today yet</span>')
-    return TEMPLATE.format(fresh=fresh, nav=nav, panels="".join(panels), first="promo",
-                           updated=esc(now.strftime("%d %b %Y, %H:%M")))
+    when = lambda t: f"{t:%a %d %b, %H:%M}" if t else "not yet"   # noqa: E731
+    sets = ("<li>" + (f"Prices checked {checked:%a %d %b}" if checked else "No prices yet") + "</li>"
+            f"<li>Daily update: {when(daily)}</li><li>Flyers read: {when(flyers_saved(data_dir / 'flyers.json'))}</li>")
+    at = (daily if daily.tzinfo else daily.replace(tzinfo=cards.TZ)).isoformat() if daily else ""
+    return render(fresh=fresh, at=esc(at), sets=sets, aisles=aisles, shops=shops, panels="".join(panels), first="promo",
+                  updated=esc(now.strftime("%d %b %Y, %H:%M")), logos=json.dumps(sorted(LOGO_SLUGS)))
+
+
+def render(**v: str) -> str:
+    """Fill the @@name@@ slots of TEMPLATE in one pass (the CSS/JS keep plain braces; inserted text is never re-scanned)."""
+    return re.sub(r"@@(\w+)@@", lambda m: v[m[1]], TEMPLATE)
 
 
 def _last_daily(data_dir: Path) -> datetime | None:
@@ -465,169 +510,398 @@ def save_flyers(data_dir: Path, sections: dict) -> None:
     tmp.replace(data_dir / "flyers.json")
 
 
-TEMPLATE = """<!doctype html>
+TEMPLATE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Today's Best Buys · 今日好价</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛒</text></svg>">
+<script>
+/* theme before first paint: saved choice, else the OS; 'm' = motion allowed */
+(function(){var t,r=document.documentElement;try{t=localStorage.getItem('smh-theme')}catch(e){}
+if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+r.dataset.theme=t;r.classList.add('js');if(!matchMedia('(prefers-reduced-motion: reduce)').matches)r.classList.add('m')})();
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT@9..144,400..900,100&family=Atkinson+Hyperlegible:wght@400;700&family=Noto+Serif+SC:wght@600;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;900&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@500;600;700&family=Noto+Sans+SC:wght@700;900&display=swap" rel="stylesheet">
 <style>
-:root{{--paper:#f4ead6;--ink:#1f1a14;--muted:#6b5d4a;--chili:#c2391b;--pandan:#2c6e3f;--turmeric:#e6a72a;--card:#fffaf0;--line:#d8c7a4;
-  --display:'Fraunces',Georgia,serif;--body:'Atkinson Hyperlegible',system-ui,sans-serif;--zh:'Noto Serif SC',serif;--bar:74px}}
-*{{box-sizing:border-box}}
-body{{margin:0;color:var(--ink);font:1.2rem/1.45 var(--body);background:var(--paper);
-  background-image:radial-gradient(circle at 15% 10%,#fbf3e2 0,transparent 45%),radial-gradient(circle at 90% 60%,#e9d9b8 0,transparent 40%)}}
-a{{color:inherit}}
-a:focus-visible,button:focus-visible{{outline:4px solid var(--turmeric);outline-offset:2px}}
-/* top bar: awning strip, title, date */
-.awning{{height:12px;background:repeating-linear-gradient(90deg,var(--chili) 0 40px,var(--card) 40px 80px)}}
-.bar{{height:calc(var(--bar) - 12px);display:flex;align-items:center;gap:1.4rem;padding:0 1.2rem;border-bottom:3px double var(--ink)}}
-.bar h1{{margin:0;font:900 2rem/1 var(--display);font-variation-settings:"SOFT" 100,"opsz" 144;letter-spacing:-.02em;white-space:nowrap}}
-.bar h1 em{{color:var(--chili)}} .bar h1 .zh{{font-size:.7em}}
-.fresh{{color:var(--muted);white-space:nowrap}}
-.ok{{background:#d9f0dc;color:var(--pandan);font-weight:700;padding:.25rem .7rem;border-radius:8px}}
-.stale{{background:#f8d9d2;color:var(--chili);font-weight:700;padding:.25rem .7rem;border-radius:8px}}
-.chg{{font-size:.9rem;font-weight:700;padding:.12rem .55rem;border-radius:999px;white-space:nowrap}}
-.chg.down{{background:#d9f0dc;color:var(--pandan)}} .chg.up{{background:#f8d9d2;color:var(--chili)}}
-.chg.same{{background:#ece3d0;color:var(--muted)}} .chg.new{{background:var(--turmeric);color:var(--ink)}}
-.chg.star{{background:var(--card);border:1px solid var(--line)}}
-/* app: category list + one panel */
-.app{{display:grid;grid-template-columns:220px 1fr}}
-.side{{display:flex;flex-direction:column;gap:.3rem;padding:.8rem .6rem;border-right:2px solid var(--line);overflow-y:auto}}
-.side a{{text-decoration:none;font-weight:700;padding:.45rem .8rem;border-radius:12px;border:2px solid transparent;white-space:nowrap}}
-.side a:hover{{background:var(--card);border-color:var(--line)}}
-.side a[aria-current]{{background:var(--ink);color:var(--paper)}}
-.side .side-top{{border-color:var(--turmeric);margin-bottom:.3rem}}
-.fest{{border-radius:12px;background:#fbefe9;border:2px solid #f0c9b8;margin:.15rem 0}}
-.fest summary{{cursor:pointer;font-weight:700;color:var(--chili);padding:.4rem .7rem;list-style:none;display:flex;justify-content:space-between;gap:.4rem}}
-.fest summary::-webkit-details-marker{{display:none}}
-.fest summary::after{{content:"▸";transition:transform .2s}}
-.fest[open] summary::after{{transform:rotate(90deg)}}
-.fest a{{display:block;padding-left:1.4rem}}
-.fest small{{display:block;font-weight:400;color:var(--muted);font-size:.8rem}}
-.side-h{{font-size:.75rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:.7rem .8rem .1rem}}
-.shelf.shelf-store{{grid-template-columns:1fr}}   /* more specific than the width rules for .shelf/.grid below */
-.grp{{grid-column:1/-1;margin:.5rem 0 0;font:800 1.35rem var(--display);border-bottom:2px solid var(--line);padding-bottom:.2rem}}
-.grp:first-child{{margin-top:0}} .grp small{{font:400 .9rem var(--body);color:var(--muted);margin-left:.6rem}}
-@media (max-height:900px){{.side{{gap:.12rem}}.side a{{padding:.28rem .7rem}}.side-h{{margin:.45rem .8rem 0}}}}
-.panel{{padding:.9rem 1.3rem 1rem;display:flex;flex-direction:column;gap:.8rem;min-width:0}}
-.js .panel[hidden]{{display:none}}
-.panel{{animation:rise .45s cubic-bezier(.2,.8,.2,1)}}
-@keyframes rise{{from{{opacity:0;transform:translateY(10px)}}}}
-.ph{{display:flex;align-items:center;gap:.9rem}}
-.stamp{{width:56px;height:56px;flex:none;display:grid;place-items:center;font-size:1.9rem;border-radius:50%;background:var(--card);
-  border:3px solid var(--chili);box-shadow:inset 0 0 0 4px var(--card),inset 0 0 0 6px var(--chili);transform:rotate(-8deg)}}
-.ph-t{{min-width:0}}
-.ph h2{{margin:0;font:800 2.2rem/1 var(--display);font-variation-settings:"SOFT" 100}}
-.zh{{font:900 .6em var(--zh);color:var(--chili);margin-left:.5rem;letter-spacing:.08em}}
-.ph-sub{{color:var(--muted);font-size:.95rem;margin-top:.25rem}}
-.stock{{background:#d9f0dc;color:var(--pandan);font-weight:700;padding:.1rem .6rem;border-radius:8px;margin-left:.4rem}}
-.steps{{margin-left:auto;display:flex;gap:.6rem}}
-.step{{text-decoration:none;font-weight:700;font-size:1.05rem;padding:.6rem 1.1rem;min-height:48px;display:flex;align-items:center;border-radius:999px;
-  background:var(--card);border:2px solid var(--ink);box-shadow:3px 3px 0 var(--ink);white-space:nowrap;transition:transform .15s,box-shadow .15s}}
-.step:hover{{transform:translate(-2px,-2px);box-shadow:5px 5px 0 var(--ink)}}
-/* shelf: price tag + 3x3 grid */
-.shelf{{display:grid;grid-template-columns:330px 1fr;gap:1.2rem;align-items:start}}
-.tag{{position:relative;display:flex;flex-direction:column;gap:.5rem;padding:1rem 1rem 1rem 2.6rem;background:var(--card);
-  border:3px solid var(--ink);border-radius:10px 22px 22px 10px;box-shadow:7px 7px 0 var(--store);transform:rotate(-.8deg);min-height:0}}
-.tag::before{{content:"";position:absolute;left:0;top:0;bottom:0;width:1.5rem;background:var(--store);border-radius:7px 0 0 7px}}
-.hole{{position:absolute;left:.3rem;top:50%;width:.9rem;height:.9rem;margin-top:-.45rem;border-radius:50%;background:var(--paper);box-shadow:inset 1px 1px 2px rgba(0,0,0,.4)}}
-.tag-link{{display:flex;flex-direction:column;gap:.3rem;text-decoration:none;flex:1;min-height:0;overflow:hidden}}
-.tag-link>*{{flex:none}}
-.tag-img{{width:100%;height:clamp(90px,18vh,170px);object-fit:contain;background:#fff;border-radius:10px;border:2px solid #eadfc8;padding:.4rem;flex:none}}
-.emoji{{display:grid;place-items:center;background:radial-gradient(circle,#fff 0,#fbf3e2 75%);font-size:3.2rem}}
-.tag-img.emoji{{font-size:4.5rem}}
-.cell-img.emoji{{font-size:2.3rem;overflow:hidden}}
-.tag-kicker{{font-weight:700;font-size:.8rem;letter-spacing:.16em;text-transform:uppercase;color:var(--pandan)}}
-.tag-name{{font-size:1.15rem;font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}}
-.tag-price{{font:900 clamp(2.6rem,7vh,3.8rem)/1 var(--display);font-variation-settings:"SOFT" 100,"opsz" 144;color:var(--chili);letter-spacing:-.03em}}
-.tag-unit{{color:var(--muted);display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}}
-.tag-deal{{align-self:flex-start;background:var(--turmeric);font-weight:700;padding:.2rem .7rem;border-radius:6px;transform:rotate(-1.5deg)}}
-.btn{{margin-top:auto;text-align:center;font-weight:700;font-size:1.15rem;padding:.7rem;border-radius:12px;background:var(--ink);color:var(--paper)}}
-.tag-link:hover .btn{{background:var(--store)}}
-.grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.9rem}}
-.cell{{display:flex;gap:.9rem;align-items:center;text-decoration:none;background:var(--card);border-radius:16px;border:2px solid var(--line);
-  border-left:8px solid var(--store);padding:.8rem .9rem;transition:border-color .2s,box-shadow .2s}}
-.cell:hover{{border-color:var(--store);box-shadow:0 8px 18px -10px rgba(60,30,10,.45)}}
-.cell-img{{width:84px;height:84px;flex:none;object-fit:contain;background:#fff;border-radius:12px;border:1px solid #eadfc8;padding:.25rem}}
-.cell-img.emoji{{font-size:2.6rem;overflow:hidden}}
-.cell-body{{display:flex;flex-direction:column;gap:.2rem;min-width:0}}
-.cell-top{{display:flex;gap:.4rem;align-items:center;white-space:nowrap;overflow:hidden}}
-.pill{{background:var(--store);color:#fff;font-weight:700;font-size:.8rem;padding:.1rem .6rem;border-radius:999px;white-space:nowrap}}
-.cell-label{{font-size:.8rem;color:var(--muted);font-weight:700}}
-.cell-name{{font-weight:700;font-size:1.05rem;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}}
-.cell-price{{font:800 1.9rem/1.1 var(--display)}}
-.cell-meta{{display:flex;flex-wrap:wrap;gap:.1rem .6rem;align-items:center;font-size:.9rem;color:var(--muted)}}
-.cell-meta i{{font-style:normal}}
-.cell-meta b{{background:#d9f0dc;color:var(--pandan);padding:.05rem .55rem;border-radius:8px}}
-.grid.one{{grid-template-columns:1fr}}   /* beside the price tag: one card per row, wide enough to read */
-.more{{margin-top:.9rem}}
-.more summary{{cursor:pointer;list-style:none;text-align:center;font-weight:700;font-size:1.1rem;padding:.8rem;min-height:52px;border-radius:14px;
-  background:var(--card);border:2px dashed var(--ink)}}
-.more summary::-webkit-details-marker{{display:none}}
-.more summary::after{{content:" ▾"}} .more[open] summary::after{{content:" ▴"}}
-.more[open] summary{{margin-bottom:.9rem}}
-.ph-logo{{height:56px;max-width:220px;object-fit:contain;background:#fff;border-radius:12px;padding:.35rem .6rem;border:2px solid var(--line);flex:none}}
-.side-word{{height:24px;max-width:150px;object-fit:contain;object-position:left;vertical-align:middle}}
-.side-logo{{width:26px;height:26px;object-fit:contain;background:#fff;border-radius:6px;vertical-align:middle;margin-right:.15rem}}
-.logo-none{{display:inline-grid;place-items:center;background:var(--store);color:#fff;font-weight:700}}
-.ph-logo.logo-none{{width:56px;font-size:1.8rem}}
-.shop{{display:inline-block;margin-top:.6rem;font-weight:700;text-decoration:none;padding:.6rem 1.1rem;border-radius:999px;background:var(--ink);color:var(--paper)}}
-/* flyers */
-.flyer-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.8rem}}
-.flyer{{display:grid;gap:.4rem;align-content:start;text-decoration:none;background:var(--card);padding:.8rem;border-radius:12px;border:2px solid var(--ink);box-shadow:4px 4px 0 var(--store)}}
-.flyer:hover{{transform:translate(-2px,-2px)}}
-.flyer .pill{{justify-self:start}}
-.flyer-title{{font-weight:700}} .flyer-detail{{color:var(--muted);font-size:.95rem}} .flyer-detail b{{font:800 1.3rem var(--display);color:var(--chili)}}
-.empty{{color:var(--muted)}}
-footer{{color:var(--muted);font-size:.85rem;padding:.3rem 1.3rem .6rem;text-align:right}}
-/* one screen per category on a laptop/desktop; normal scrolling on phones and very short windows */
-@media (min-width:900px) and (min-height:600px){{
-  .js body{{height:100vh;overflow:hidden;display:flex;flex-direction:column}}
-  .js .app{{flex:1;min-height:0}}
-  .js .side{{max-height:calc(100vh - var(--bar) - 28px)}}
-  .js main{{min-height:0;display:flex;flex-direction:column}}
-  .js .panel{{flex:1;min-height:0}}
-  .js .panel-scroll{{overflow-y:auto}}
-}}
-@media (max-width:1400px){{.app{{grid-template-columns:185px 1fr}}.side a{{padding:.4rem .6rem;font-size:.98rem}}.shelf{{grid-template-columns:265px 1fr}}}}
-@media (max-width:1100px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-@media (max-width:899px){{
-  .bar{{height:auto;flex-wrap:wrap;padding:.6rem 1rem;gap:.4rem 1rem}}
-  .app{{grid-template-columns:1fr}} .side{{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:2px solid var(--line)}}
-  .side a{{background:var(--card);border-color:var(--line)}}
-  .shelf{{grid-template-columns:1fr}} .grid{{grid-template-columns:1fr}} .ph{{flex-wrap:wrap}} .steps{{margin-left:0}}
-}}
-@media (prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
+/* Revamp 2026-10-25, "the weekly flyer": colour-blocked tiles on a fresh-produce palette, wide display type against receipt-mono labels.
+   Green = cheaper / good for the shopper, red = dearer / bad, lime and yellow = look here. */
+:root{--bg:#eef3e6;--surface:#fff;--ink:#0b1b12;--muted:#55665a;--lime:#c8f35a;--forest:#0c3a23;--hero:var(--lime);--hero-ink:#0b1b12;--sun:#ffe14d;--sun-ink:#2b2100;
+  --good:#0d8a45;--good-bg:#d4f5de;--bad:#d1301c;--bad-bg:#fcdad3;--chip:#e3ebd8;--line:#d3dcc7;--shadow:rgba(12,40,22,.35);--band:#0c3a23;--band-ink:#e9ffc2;
+  --glow1:#c8f35a;--glow2:#69d6a0;--glow-o:.55;
+  --display:'Unbounded','Arial Black',system-ui,sans-serif;--mono:'DM Mono',ui-monospace,Consolas,monospace;--body:'Instrument Sans',system-ui,sans-serif;--zh:'Noto Sans SC',sans-serif;
+  --gut:clamp(1rem,4vw,3.5rem);color-scheme:light}
+[data-theme=dark]{--bg:#050c08;--surface:#101d15;--ink:#ecf6e4;--muted:#93aa9b;--hero:#0f3020;--hero-ink:#d9ff7a;--sun:#ffd83a;--sun-ink:#2b2100;
+  --good:#63e393;--good-bg:#10351f;--bad:#ff7d6d;--bad-bg:#40191467;--chip:#17281d;--line:#223629;--shadow:rgba(0,0,0,.7);--band:#000;--band-ink:#d9ff7a;
+  --glow1:#2c7a2a;--glow2:#0d6b52;--glow-o:.4;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;color:var(--ink);font:500 1.15rem/1.5 var(--body);background:var(--bg);transition:background-color .3s,color .3s;overflow-x:hidden}
+a{color:inherit} button{font:inherit;color:inherit}
+a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:4px solid var(--sun);outline-offset:3px}
+.glow{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.glow i{position:absolute;border-radius:50%;filter:blur(100px);opacity:var(--glow-o);width:50vmax;height:50vmax}
+.glow i:nth-child(1){background:var(--glow1);right:-10vmax;top:-18vmax}
+.glow i:nth-child(2){background:var(--glow2);left:-16vmax;top:40vh}
+.m .glow i{animation:drift 30s ease-in-out infinite alternate}
+.m .glow i:nth-child(2){animation-duration:41s;animation-delay:-12s}
+@keyframes drift{to{transform:translate(-9vmax,10vmax) scale(1.15)}}
+.top,.shops,.rail,main,footer{position:relative;z-index:1}
+/* top band */
+.top{background:var(--band);color:var(--band-ink);display:flex;align-items:center;gap:1rem;padding:.7rem var(--gut)}
+.brand{font:900 1.15rem/1 var(--display);letter-spacing:-.03em;text-transform:uppercase;display:flex;align-items:center;gap:.7rem;min-width:0}
+.brand i{font-style:normal;display:grid;place-items:center;width:42px;height:42px;background:var(--lime);color:var(--ink);border-radius:12px;transform:rotate(-8deg);font-size:1.3rem;flex:none;transition:transform .4s cubic-bezier(.3,1.7,.5,1)}
+.brand:hover i{transform:rotate(8deg) scale(1.1)}
+.brand b{font:700 .62em var(--zh);opacity:.7;letter-spacing:.1em;margin-left:.2rem}
+.top-r{margin-left:auto;display:flex;align-items:center;gap:.7rem;min-width:0}
+.fresh{font:400 .85rem var(--mono);white-space:nowrap;text-transform:uppercase;letter-spacing:.03em}
+.ok,.stale{display:inline-flex;gap:.4rem;padding:.35rem .8rem;border-radius:999px;font-weight:500}
+.ok{background:var(--lime);color:var(--ink)} .stale{background:#ff6b57;color:#1b0500}
+.ago{opacity:.75}
+.sets{position:relative}
+.sets summary,.theme{list-style:none;cursor:pointer;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:#ffffff1f;border:0;color:inherit;font-size:1.3rem;transition:background .2s,transform .5s cubic-bezier(.3,1.6,.5,1)}
+.sets summary::-webkit-details-marker{display:none}
+.sets summary:hover,.theme:hover{background:var(--lime);color:var(--ink);transform:rotate(30deg)}
+.sets ul{position:absolute;right:0;top:calc(100% + .7rem);margin:0;padding:1rem 1.2rem;list-style:none;width:max-content;max-width:86vw;background:var(--surface);color:var(--ink);
+  border-radius:20px;box-shadow:0 24px 50px -16px var(--shadow);display:grid;gap:.5rem;z-index:40;font-size:1rem}
+.sets h4{margin:0;font:500 .72rem var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+.sets li{font:400 .9rem var(--mono)}
+.theme svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;grid-area:1/1;transition:opacity .25s,transform .45s}
+.theme .moon{opacity:0;transform:rotate(-70deg) scale(.4)}
+[data-theme=dark] .theme .moon{opacity:1;transform:none} [data-theme=dark] .theme .sun{opacity:0;transform:rotate(70deg) scale(.4)}
+/* shop wall: store logos are the first thing you see */
+.shops{display:flex;gap:.8rem;overflow-x:auto;padding:1rem var(--gut) .4rem;scrollbar-width:none;align-items:stretch}
+.shops::-webkit-scrollbar,.aisles::-webkit-scrollbar{display:none}
+.shops-h,.aisles-h{flex:none;writing-mode:vertical-rl;transform:rotate(180deg);font:500 .72rem var(--mono);letter-spacing:.22em;text-transform:uppercase;color:var(--muted);align-self:center}
+.shop-tile{flex:1 0 118px;max-width:190px;text-decoration:none;display:flex;flex-direction:column;align-items:center;gap:.4rem;padding:.7rem .6rem .6rem;border-radius:22px;background:var(--surface);
+  position:relative;overflow:hidden;transition:transform .3s cubic-bezier(.3,1.5,.5,1),box-shadow .3s}
+.shop-tile::after{content:"";position:absolute;left:0;right:0;bottom:0;height:6px;background:var(--store);transform:scaleX(.3);transform-origin:left;transition:transform .35s}
+.shop-tile:hover{transform:translateY(-4px) rotate(-1.5deg);box-shadow:0 16px 28px -16px var(--shadow)} .shop-tile:hover::after,.shop-tile[aria-current]::after{transform:scaleX(1)}
+.shop-tile[aria-current]{box-shadow:0 0 0 3px var(--ink)}
+.shop-tile span{font:500 .78rem var(--mono);text-transform:uppercase;letter-spacing:.04em;text-align:center;line-height:1.2}
+.s-logo{width:100%;height:52px;object-fit:contain;background:#fff;border-radius:14px;padding:5px}
+.s-logo.logo-none{height:52px;display:grid;font:900 1.6rem var(--display);border-radius:14px}
+/* aisle ribbon */
+.rail{position:sticky;top:0;z-index:20;padding:.5rem 0;background:linear-gradient(var(--bg) 70%,transparent)}
+.aisles{display:flex;gap:.5rem;overflow-x:auto;padding:.2rem var(--gut);scrollbar-width:none;scroll-snap-type:x proximity;align-items:center;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 var(--gut),#000 calc(100% - var(--gut)),transparent);mask-image:linear-gradient(90deg,transparent,#000 var(--gut),#000 calc(100% - var(--gut)),transparent)}
+.aisle{flex:none;scroll-snap-align:center;display:flex;align-items:center;gap:.55rem;padding:.45rem 1.1rem .45rem .6rem;min-height:56px;border-radius:18px;text-decoration:none;
+  background:var(--surface);font-weight:700;white-space:nowrap;transition:transform .25s cubic-bezier(.3,1.5,.5,1),background .2s,color .2s}
+.a-em{font-size:1.6rem;line-height:1;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:var(--chip);transition:transform .35s cubic-bezier(.3,1.8,.5,1)}
+.a-l{display:flex;flex-direction:column;line-height:1.1} .a-l small{font:400 .68rem var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-top:.15rem}
+.aisle:hover{transform:translateY(-3px)} .aisle:hover .a-em{transform:rotate(-14deg) scale(1.2)}
+.aisle.hot{background:var(--forest);color:#e9ffc2} [data-theme=dark] .aisle.hot{background:#1d4a2c}
+.aisle.hot small,.aisle[aria-current] small{color:inherit;opacity:.7} .aisle.hot .a-em{background:#ffffff22}
+.aisle.fest{background:var(--bad-bg);color:var(--bad)}
+.aisle[aria-current]{background:var(--lime);color:var(--ink);box-shadow:0 8px 20px -10px var(--shadow)} [data-theme=dark] .aisle[aria-current]{background:var(--lime);color:#0b1b12}
+.aisle[aria-current] .a-em{background:#0b1b1218}
+/* change chips: green = cheaper for you, red = dearer */
+.chg{font:500 .85rem var(--mono);padding:.12rem .6rem;border-radius:999px;white-space:nowrap}
+.chg.down{background:var(--good-bg);color:var(--good)} .chg.up{background:var(--bad-bg);color:var(--bad)}
+.chg.same{background:var(--chip);color:var(--muted)} .chg.new{background:var(--sun);color:var(--sun-ink)}
+.m .chg.down,.m .chg.up{animation:nudge .9s .6s cubic-bezier(.3,1.6,.5,1) backwards}
+@keyframes nudge{from{opacity:0;transform:translateY(-10px) scale(.7)}}
+/* panels: a full-bleed hero, then the bento */
+.panel{display:flex;flex-direction:column;gap:1.1rem;padding-bottom:2rem;min-width:0;scroll-margin-top:80px}
+.js .panel[hidden]{display:none}
+.panel>:not(.ph){margin-inline:var(--gut)}
+.ph{background:var(--hero);color:var(--hero-ink);display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:end;gap:clamp(.8rem,2.5vw,2rem);
+  padding:clamp(1.2rem,3vw,2.4rem) var(--gut) clamp(1.1rem,2.4vw,1.8rem);border-radius:0 0 clamp(26px,5vw,64px) clamp(26px,5vw,64px);position:relative;overflow:hidden}
+[id^=st-] .ph{background:var(--store);color:#fff}
+.ph::after{content:"";position:absolute;right:-6%;top:-40%;width:44%;aspect-ratio:1;border-radius:50%;background:currentColor;opacity:.07;pointer-events:none}
+.stamp{width:clamp(76px,10vw,140px);aspect-ratio:1;display:grid;place-items:center;font-size:clamp(2.6rem,5.5vw,4.8rem);background:var(--sun);border-radius:34%;transform:rotate(-8deg);box-shadow:0 14px 30px -14px #0006}
+.m .stamp{animation:drop .9s cubic-bezier(.3,1.5,.5,1) backwards}
+@keyframes drop{from{opacity:0;transform:translateY(-60px) rotate(-50deg) scale(.4)}}
+.ph-t{min-width:0;overflow:hidden;padding-bottom:.25rem}
+.ph h2{margin:0;font:900 clamp(2.1rem,6.4vw,6rem)/.98 var(--display);letter-spacing:-.045em;text-transform:uppercase;overflow-wrap:anywhere;
+  background:linear-gradient(100deg,transparent 0 40%,#fff 48% 52%,transparent 60%) 130% 0/250% 100% no-repeat,linear-gradient(currentColor,currentColor);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:inherit}
+[id^=st-] .ph h2{background-image:linear-gradient(100deg,transparent 0 40%,var(--sun) 48% 52%,transparent 60%),linear-gradient(#fff,#fff)}
+.m .ph h2{animation:lift .75s .1s cubic-bezier(.2,.9,.2,1) backwards,shine 8s 1.4s ease-in-out infinite}
+@keyframes lift{from{transform:translateY(105%)}}
+@keyframes shine{0%{background-position:130% 0}20%,100%{background-position:-30% 0}}
+.zh{display:block;font:900 clamp(.9rem,1.7vw,1.5rem) var(--zh);-webkit-text-fill-color:currentColor;letter-spacing:.3em;opacity:.7;margin-top:.45rem}
+.ph-sub{font:400 .95rem/1.5 var(--mono);margin-top:.5rem;opacity:.9;max-width:62ch}
+.ph-sub b{font-weight:500}
+.asof{white-space:nowrap;opacity:.85}
+.num,.stock{border:0;padding:0;cursor:help;font:inherit;font-weight:500;color:inherit;background:none;border-bottom:2px dotted currentColor}
+.stock{background:var(--good-bg);color:var(--good);padding:.1rem .7rem;border-radius:999px;border:0;margin-left:.4rem}
+.steps{display:flex;flex-direction:column;gap:.5rem;align-self:end}
+.step{text-decoration:none;font:500 .9rem var(--mono);text-transform:uppercase;letter-spacing:.04em;padding:.55rem 1rem;min-height:46px;display:flex;align-items:center;justify-content:center;border-radius:999px;
+  border:2px solid currentColor;white-space:nowrap;transition:transform .2s cubic-bezier(.3,1.6,.5,1),background .2s,color .2s}
+.step:hover{background:var(--ink);color:var(--bg);border-color:var(--ink);transform:translateX(-4px) scale(1.04)}
+.steps span{display:none}
+/* headline numbers */
+.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1rem}
+.stat{cursor:help;text-align:left;border:0;border-radius:30px;padding:1.1rem 1.3rem 1rem;display:flex;flex-direction:column;gap:.2rem;justify-content:space-between;min-height:150px;position:relative;overflow:hidden;
+  background:var(--surface);transition:transform .3s cubic-bezier(.3,1.5,.5,1),box-shadow .3s}
+.stat:nth-child(1){grid-column:span 2;background:var(--forest);color:#e9ffc2} [data-theme=dark] .stat:nth-child(1){background:#173d27}
+.stat:nth-child(3){grid-column:span 2;background:var(--lime);color:#0b1b12}
+.stat:nth-child(2),.stat:nth-child(4){grid-column:span 1}
+.stat b{font:900 clamp(2.6rem,6.2vw,5.6rem)/.95 var(--display);letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+.stat:nth-child(2) b{color:var(--good)}
+.stat span{font:500 .8rem var(--mono);text-transform:uppercase;letter-spacing:.1em;opacity:.8}
+.stat::after{content:"?";position:absolute;right:1rem;top:.9rem;width:1.5rem;height:1.5rem;border-radius:50%;background:#00000018;font:700 .85rem/1.5rem var(--body);text-align:center}
+.stat:hover{transform:translateY(-5px) rotate(-.8deg);box-shadow:0 24px 36px -22px var(--shadow)}
+.how{position:fixed;z-index:60;width:min(350px,calc(100vw - 24px));padding:1rem 1.2rem;border-radius:20px;background:var(--ink);color:var(--bg);font-size:1rem;line-height:1.45;box-shadow:0 24px 50px -14px var(--shadow)}
+.how[hidden]{display:none}
+.m .how{animation:pop .25s cubic-bezier(.2,.9,.3,1.3)}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.94)}}
+/* search + store chips */
+.tools{display:flex;flex-wrap:wrap;gap:.7rem;align-items:center}
+.find{flex:1 1 240px;max-width:380px;min-height:52px;padding:.5rem 1.1rem .5rem 3rem;border-radius:18px;border:0;background:var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23889' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E") 1rem 50%/22px no-repeat;color:var(--ink);font-size:1.05rem;transition:box-shadow .2s}
+.find:focus{box-shadow:0 0 0 3px var(--ink)}
+.chips{display:flex;flex-wrap:wrap;gap:.5rem}
+.chip{display:inline-flex;align-items:center;gap:.5rem;min-height:48px;padding:.25rem .95rem .25rem .3rem;border-radius:16px;border:0;background:var(--surface);cursor:pointer;font:500 .85rem var(--mono);text-transform:uppercase;transition:transform .2s cubic-bezier(.3,1.6,.5,1),background .2s,color .2s}
+.chip:hover{transform:translateY(-3px)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.chip img,.chip i{width:34px;height:34px;border-radius:11px;background:#fff;object-fit:contain;padding:3px;flex:none}
+.chip i{display:grid;place-items:center;font:700 1rem var(--display);font-style:normal;color:#0b1b12}
+.nomatch{color:var(--muted);margin:.2rem 0;font-family:var(--mono)}
+/* shelf: the best-value tile + product tiles */
+.shelf{display:grid;grid-template-columns:minmax(300px,5fr) 7fr;gap:1.2rem;align-items:start}
+.tag{position:sticky;top:5.4rem;display:flex;flex-direction:column;padding:1.2rem;background:var(--store);color:#fff;border-radius:34px;transform:rotate(-1.2deg);
+  transition:transform .4s cubic-bezier(.3,1.5,.5,1),box-shadow .3s;box-shadow:0 30px 44px -28px var(--store)}
+.tag:hover{transform:rotate(0) translateY(-4px)}
+.hole{display:none}
+.tag-link{display:flex;flex-direction:column;gap:.45rem;text-decoration:none}
+.tag-link>*{flex:none}
+.tag-img{width:100%;height:clamp(110px,20vh,210px);object-fit:contain;background:#fff;border-radius:24px;padding:.6rem;transition:transform .45s cubic-bezier(.3,1.4,.5,1)}
+.tag-link:hover .tag-img{transform:scale(1.04) rotate(1.5deg)}
+.emoji{display:grid;place-items:center;background:radial-gradient(circle,#fff 0,#e9efdd 85%);font-size:3.2rem;color:#000}
+[data-theme=dark] .emoji{background:radial-gradient(circle,#2a3f31 0,#13211a 85%)}
+.tag-img.emoji{font-size:5rem}
+.tag-logo{position:absolute;right:1.2rem;top:1.2rem;height:46px;max-width:104px;object-fit:contain;background:#fff;border-radius:14px;padding:.3rem .5rem;z-index:1}
+.why{position:absolute;right:1.2rem;top:calc(1.2rem + clamp(110px,20vh,210px) - 40px);width:32px;height:32px;border-radius:50%;border:0;background:#000a;color:#fff;font:700 1rem var(--mono);cursor:help;z-index:2}
+.tag-kicker{font:500 .78rem var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--sun);margin-top:.5rem}
+.tag-name{font-size:1.15rem;font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.tag-price{font:900 clamp(3.6rem,7.4vw,6.6rem)/1 var(--display);letter-spacing:-.07em;font-variant-numeric:tabular-nums;margin:.1rem 0 -.1rem -.04em}
+.tag-unit{font:400 .92rem var(--mono);display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.tag .chg{border:0} .tag .chg.same,.tag .chg.new{background:#ffffff30;color:#fff}
+.tag-deal{align-self:flex-start;background:var(--sun);color:var(--sun-ink);font-weight:700;padding:.3rem .9rem;border-radius:12px;transform:rotate(-2deg);margin-top:.2rem}
+.btn{margin-top:.5rem;text-align:center;font-weight:700;font-size:1.1rem;padding:.85rem;border-radius:20px;background:var(--lime);color:#0b1b12;transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.btn span{display:inline-block;transition:transform .25s}
+.tag-link:hover .btn{transform:scale(1.03)} .tag-link:hover .btn span{transform:translateX(8px)}
+/* product tiles: photo on top, big price, a store-colour bar that fills on hover */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:1rem;grid-auto-flow:dense}
+.cell{position:relative;overflow:hidden;display:flex;flex-direction:column;text-decoration:none;background:var(--surface);border-radius:28px;
+  transition:transform .35s cubic-bezier(.3,1.5,.5,1),box-shadow .3s,opacity .22s}
+.cell::after{content:"";position:absolute;left:0;right:0;bottom:0;height:9px;background:var(--store);transform:scaleX(.16);transform-origin:left;transition:transform .5s cubic-bezier(.3,.9,.3,1)}
+.cell:hover{transform:translateY(-6px) rotate(-.7deg);box-shadow:0 26px 34px -22px var(--shadow)}
+.cell:hover::after{transform:scaleX(1)}
+.cell-img{width:100%;height:150px;flex:none;object-fit:contain;background:#fff;padding:.7rem;transition:transform .5s cubic-bezier(.3,1.4,.5,1)}
+.cell:hover .cell-img{transform:scale(1.07)}
+.cell-img.emoji{font-size:3.4rem;overflow:hidden;padding:0}
+.cell-body{display:flex;flex-direction:column;gap:.3rem;min-width:0;padding:.85rem 1.1rem 1.4rem}
+.cell-top{display:flex;gap:.5rem;align-items:center;white-space:nowrap;overflow:hidden}
+.pill{display:inline-flex;align-items:center;gap:.35rem;background:var(--store);color:#fff;font:500 .72rem var(--mono);text-transform:uppercase;letter-spacing:.04em;padding:.14rem .7rem .14rem .16rem;border-radius:999px;white-space:nowrap}
+.pill:not(:has(img)){padding-left:.7rem}
+.pill-logo{height:20px;width:28px;object-fit:contain;background:#fff;border-radius:999px;padding:1px 3px}
+.cell-label{font:400 .72rem var(--mono);color:var(--muted);text-transform:uppercase}
+.cell-name{font-weight:700;font-size:1.02rem;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.5em}
+.cell-price{font:900 2rem/1 var(--display);letter-spacing:-.06em;margin-top:.15rem}
+.cell-meta{display:flex;flex-wrap:wrap;gap:.2rem .6rem;align-items:center;font:400 .8rem var(--mono);color:var(--muted)}
+.cell-meta i{font-style:normal}
+.cell-meta b{font-weight:500;background:var(--good-bg);color:var(--good);padding:.08rem .6rem;border-radius:999px}
+.burst{position:absolute;right:.6rem;top:.6rem;z-index:2;width:70px;height:70px;display:grid;place-items:center;background:var(--sun);color:var(--sun-ink);
+  font:900 1rem/1 var(--display);letter-spacing:-.04em;transform:rotate(12deg);transition:transform .5s cubic-bezier(.3,1.9,.5,1);
+  clip-path:polygon(50.0% 0.0%,59.1% 10.0%,71.7% 5.0%,75.6% 17.9%,89.1% 18.8%,86.9% 32.2%,98.7% 38.9%,91.0% 50.0%,98.7% 61.1%,86.9% 67.8%,89.1% 81.2%,75.6% 82.1%,71.7% 95.0%,59.1% 90.0%,50.0% 100.0%,40.9% 90.0%,28.3% 95.0%,24.4% 82.1%,10.9% 81.2%,13.1% 67.8%,1.3% 61.1%,9.0% 50.0%,1.3% 38.9%,13.1% 32.2%,10.9% 18.8%,24.4% 17.9%,28.3% 5.0%,40.9% 10.0%)}
+.cell:hover .burst{transform:rotate(-10deg) scale(1.2)}
+@media (min-width:900px){
+  .grid .cell:nth-child(5n+1){grid-column:span 2;flex-direction:row}
+  .grid .cell:nth-child(5n+1) .cell-img{width:46%;height:auto;min-height:210px}
+  .grid .cell:nth-child(5n+1) .cell-body{justify-content:center;flex:1}
+  .grid .cell:nth-child(5n+1) .cell-price{font-size:2.8rem}
+}
+.cell.gone,.flyer.gone{opacity:0;transform:scale(.92)}
+.more{margin-top:1rem}
+.more summary{cursor:pointer;list-style:none;text-align:center;font:700 1rem var(--display);text-transform:uppercase;letter-spacing:-.02em;padding:1rem;min-height:58px;border-radius:22px;
+  background:var(--ink);color:var(--bg);transition:transform .25s cubic-bezier(.3,1.6,.5,1),background .2s,color .2s}
+.more summary:hover{background:var(--lime);color:#0b1b12;transform:scale(1.02)}
+.more summary::-webkit-details-marker{display:none}
+.more summary::after{content:" ↓"} .more[open] summary::after{content:" ↑"}
+.more[open] summary{margin-bottom:1rem}
+.grp{grid-column:1/-1;margin:1.6rem 0 .8rem;font:900 clamp(1.4rem,3vw,2.2rem)/1 var(--display);letter-spacing:-.04em;text-transform:uppercase;display:flex;align-items:center;gap:1rem}
+.grp::after{content:"";flex:1;height:6px;border-radius:6px;background:repeating-linear-gradient(90deg,var(--ink) 0 14px,transparent 14px 24px);opacity:.15}
+.grp small{font:400 .8rem var(--mono);color:var(--good);background:var(--good-bg);padding:.2rem .7rem;border-radius:999px;order:2;text-transform:none;letter-spacing:0}
+.grp:first-child{margin-top:.4rem}
+.shelf.shelf-store{grid-template-columns:minmax(0,1fr)}
+.ph-logo{height:clamp(64px,9vw,120px);width:auto;max-width:min(260px,40vw);object-fit:contain;background:#fff;border-radius:26px;padding:.6rem 1rem;flex:none;box-shadow:0 14px 30px -14px #0007;transform:rotate(-3deg)}
+.ph-logo.logo-none{display:grid;place-items:center;width:clamp(76px,10vw,140px);font:900 3rem var(--display);background:var(--sun);color:var(--sun-ink)}
+.logo-none{display:inline-grid;place-items:center;background:var(--store);color:#fff;font-weight:700;border-radius:14px}
+.shop{display:inline-block;margin-top:.6rem;font:700 1rem var(--display);text-transform:uppercase;text-decoration:none;padding:.9rem 1.5rem;border-radius:20px;background:var(--ink);color:var(--bg);transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.shop:hover{transform:translateY(-3px) rotate(-1deg)}
+/* flyers: colour-blocked tickets */
+.flyer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1rem}
+.flyer{position:relative;overflow:hidden;display:grid;gap:.5rem;align-content:start;text-decoration:none;background:var(--surface);padding:1.1rem 1.2rem 1.4rem;border-radius:28px;
+  transition:transform .35s cubic-bezier(.3,1.5,.5,1),box-shadow .3s,opacity .22s}
+.flyer::after{content:"";position:absolute;left:0;right:0;bottom:0;height:9px;background:var(--store);transform:scaleX(.16);transform-origin:left;transition:transform .5s}
+.flyer:hover{transform:translateY(-6px) rotate(.7deg);box-shadow:0 26px 34px -22px var(--shadow)} .flyer:hover::after{transform:scaleX(1)}
+.flyer .pill{justify-self:start}
+.flyer-title{font-weight:700} .flyer-detail{color:var(--muted);font-size:.95rem} .flyer-detail b{font:900 1.8rem var(--display);letter-spacing:-.06em;color:var(--ink)}
+.empty{color:var(--muted);font-family:var(--mono)}
+footer{color:var(--muted);font:400 .8rem/1.6 var(--mono);padding:1.5rem var(--gut) 1.5rem;text-transform:uppercase;letter-spacing:.04em}
+footer a{color:var(--good)}
+/* entrance: tiles tumble in as a diagonal wave (class .in is added by the script) */
+.m .in{animation:enter .7s cubic-bezier(.2,.9,.25,1.15) backwards;animation-delay:calc(var(--i,0)*60ms)}
+@keyframes enter{from{opacity:0;transform:translateY(46px) rotate(2.5deg) scale(.9)}}
+@media (max-width:1180px){.shelf{grid-template-columns:minmax(260px,1fr) 1.4fr}}
+@media (max-width:899px){
+  .top{flex-wrap:wrap;padding:.6rem var(--gut)} .brand{font-size:.95rem} .top-r{margin-left:0;width:100%;justify-content:space-between}
+  .fresh{white-space:normal;font-size:.75rem}
+  .shops{padding-top:.8rem} .shop-tile{flex-basis:96px} .shops-h,.aisles-h{display:none}
+  .aisle{min-height:52px;padding-right:.9rem}
+  .ph{grid-template-columns:minmax(0,1fr);border-radius:0 0 34px 34px;align-items:center}
+  .steps{grid-column:1/-1;flex-direction:row} .step{flex:1}
+  .stamp{width:60px;font-size:2rem} .ph-logo{height:56px;max-width:60%}
+  .shelf{grid-template-columns:1fr} .tag{position:relative;top:0}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))} .stat:nth-child(n){grid-column:span 1;min-height:130px} .stat:nth-child(1),.stat:nth-child(3){grid-column:span 2}
+  .grid{grid-template-columns:1fr}
+  .cell{flex-direction:row;align-items:stretch} .cell-img{width:112px;height:auto;min-height:130px}
+  .cell-body{padding:.8rem 1rem 1.2rem;flex:1;justify-content:center}
+  .grid .cell:nth-child(n){grid-column:auto;flex-direction:row} .grid .cell:nth-child(n) .cell-img{width:112px;min-height:130px} .grid .cell:nth-child(n) .cell-price{font-size:2rem}
+  .burst{width:52px;height:52px;font-size:.8rem;right:auto;left:.3rem;top:.3rem} .cell-label{display:none} .ph h2{font-size:clamp(1.9rem,8.6vw,3rem)}
+  .find{max-width:none}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.ph h2{background:none;-webkit-text-fill-color:currentColor}}
 </style></head>
 <body>
-<div class="awning" aria-hidden="true"></div>
-<header class="bar">
-  <h1>Today's <em>Best</em> Buys <span class="zh">今日好价</span></h1>
-  <span class="fresh">{fresh}</span>
+<div class="glow" aria-hidden="true"><i></i><i></i></div>
+<header class="top">
+  <div class="brand"><i aria-hidden="true">🛒</i><span>Today's Best Buys<b>今日好价</b></span></div>
+  <div class="top-r">
+    <span class="fresh" data-at="@@at@@">@@fresh@@<span class="ago"></span></span>
+    <details class="sets"><summary aria-label="When was each data set refreshed?" title="When was each data set refreshed?">⟳</summary>
+      <ul><h4>Last refreshed</h4>@@sets@@</ul></details>
+    <button type="button" class="theme" id="theme-toggle" aria-label="Switch theme">
+      <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg></button>
+  </div>
 </header>
-<div class="app">
-  <nav class="side" aria-label="Categories">{nav}</nav>
-  <main>{panels}</main>
-</div>
-<footer>Online prices; the shelf price can differ by a few cents · page opened {updated} · new prices every morning at 08:00</footer>
+<nav class="shops" aria-label="Supermarkets"><span class="shops-h">Shops</span>@@shops@@</nav>
+<div class="rail"><nav class="aisles" aria-label="Aisles"><span class="aisles-h">Aisles</span>@@aisles@@</nav></div>
+<main>@@panels@@</main>
+<footer>Online prices; the shelf price can differ by a few cents · page opened @@updated@@ · new prices every morning at 08:00</footer>
+<div class="how" id="how" role="note" hidden></div>
 <script>
-/* one category per screen: the URL hash picks the panel (#s0, #top, #flyers); arrow keys step through them */
-document.documentElement.classList.add('js');
-var panels=[].slice.call(document.querySelectorAll('.panel')), links=[].slice.call(document.querySelectorAll('.side a'));
-function show(){{
-  var id=location.hash.slice(1); if(!document.getElementById(id)||!panels.some(function(p){{return p.id===id}})) id='{first}';
-  panels.forEach(function(p){{p.hidden=p.id!==id}});
-  links.forEach(function(a){{if(a.getAttribute('href')==='#'+id){{a.setAttribute('aria-current','page');var f=a.closest('details');if(f)f.open=true;a.scrollIntoView({{block:'nearest'}});}}else a.removeAttribute('aria-current')}});
-  window.scrollTo(0,0);
-}}
+(function(){
+var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches, root=document.documentElement;
+var LOGOS=@@logos@@, first='@@first@@';
+/* what each headline number means; every sentence is what smh/web.py, cards.py and store.py do */
+var HOW={
+  promos:'Products on a promotion right now: the shop shows a was-price or its own promo wording. Only items in the same ballpark as the best value for that item (same unit, at most 2x its price per 100g), each product counted once.',
+  'new':'Promotions first seen today. The app saves the day it first sees each promotion; this counts the ones saved with today\'s date.',
+  top:'The biggest cut among these promotions: (was-price minus price now) divided by the was-price. Only items that show a was-price count.',
+  stores:'How many supermarkets have at least one of these promotions.',
+  compared:'Products read from the stores for this item in their latest run (today or yesterday), after dropping products that are not really this item, for example egg white under eggs.',
+  best:'Best value: each store\'s best pick (a trusted brand first, when it has one) is ranked by price per 100g / 100ml / piece, and the cheapest wins. The big number is the pack price. The arrow compares the unit price with the previous saved price for this product.',
+  stock:'Stock up: the unit price is lower than any price this product had in the 8 weeks before the latest run.'};
+/* 1. relative "ago" next to the update chip */
+var fresh=document.querySelector('.fresh'), at=fresh&&fresh.dataset.at?new Date(fresh.dataset.at):null;
+function ago(){var el=fresh&&fresh.querySelector('.ago'); if(!el||!at||isNaN(at))return;
+  var s=Math.max(0,Math.round((Date.now()-at)/1000)), m=Math.round(s/60), h=Math.round(m/60);
+  el.textContent=' · '+(s<90?'just now':m<90?m+' min ago':h<36?h+' h ago':Math.round(h/24)+' days ago');}
+ago(); setInterval(ago,30000);
+/* 2. theme switch: flips html[data-theme], remembers the choice, follows the OS until you choose */
+var tb=document.getElementById('theme-toggle');
+function paint(){tb.setAttribute('aria-label',root.dataset.theme==='dark'?'Switch to light mode':'Switch to dark mode')}
+tb.addEventListener('click',function(){var t=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=t;try{localStorage.setItem('smh-theme',t)}catch(e){}paint()});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(e){var s=null;try{s=localStorage.getItem('smh-theme')}catch(x){}
+  if(!s){root.dataset.theme=e.matches?'dark':'light';paint()}});
+paint();
+/* 3. counters: numbers count up from 0 when a screen opens */
+function count(el){
+  var to=parseFloat(el.dataset.count); if(isNaN(to))return;
+  var full=el.dataset.full||(el.dataset.full=el.textContent), m=full.match(/[\d,]*\.?\d+/); if(!m)return;
+  var head=full.slice(0,m.index), tail=full.slice(m.index+m[0].length), dec=(el.dataset.count.split('.')[1]||'').length;
+  cancelAnimationFrame(el._raf); if(reduce){el.textContent=full;return}
+  var t0=performance.now(), dur=1000;
+  (function step(now){var k=Math.min(1,(now-t0)/dur), v=to*(1-Math.pow(1-k,3));
+    el.textContent=k<1?head+v.toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec})+tail:full;
+    if(k<1)el._raf=requestAnimationFrame(step)})(t0);
+}
+/* 4. entrance: the first tiles of a screen tumble in one after another */
+function enter(host){
+  if(!root.classList.contains('m'))return;
+  var items=[].slice.call(host.querySelectorAll('.stat,.tag,.cell,.flyer')).filter(function(e){return !e.closest('details:not([open])')&&!e.hidden});
+  items.forEach(function(e){e.classList.remove('in')}); void host.offsetWidth;
+  items.forEach(function(e,i){e.style.setProperty('--i',Math.min(i,13));e.classList.add('in')});
+}
+document.addEventListener('toggle',function(e){if(e.target.classList&&e.target.classList.contains('more')&&e.target.open)enter(e.target)},true);
+/* 5. one category per screen: the URL hash picks the panel (#s0, #top, #flyers); arrow keys step through them */
+var panels=[].slice.call(document.querySelectorAll('.panel')), links=[].slice.call(document.querySelectorAll('.aisle,.shop-tile')), rib=document.querySelector('.aisles');
+function show(){
+  var id=location.hash.slice(1); if(!document.getElementById(id)||!panels.some(function(p){return p.id===id})) id=first;
+  var cur=null; panels.forEach(function(p){p.hidden=p.id!==id; if(!p.hidden)cur=p});
+  links.forEach(function(a){if(a.getAttribute('href')==='#'+id){a.setAttribute('aria-current','page');
+      if(a.classList.contains('aisle'))rib.scrollTo({left:a.offsetLeft-rib.clientWidth/2+a.offsetWidth/2,behavior:reduce?'auto':'smooth'});
+    }else a.removeAttribute('aria-current')});
+  window.scrollTo({top:0,behavior:'instant'}); closeHow();
+  tools(cur); [].forEach.call(cur.querySelectorAll('[data-count]'),count); enter(cur);
+}
+/* 6. search box + store chips on screens with cards; filtered cards fade and shrink out, then leave the layout */
+var STORE_TXT=function(s){return s.toLowerCase().replace(/[^a-z0-9]/g,'')};
+function tools(p){
+  if(p._tools)return;
+  var items=[].slice.call(p.querySelectorAll('.cell,.flyer')); if(items.length<4)return;
+  var stores=[]; items.forEach(function(c){var s=c.dataset.store; if(s&&stores.indexOf(s)<0)stores.push(s)});
+  var bar=document.createElement('div'); bar.className='tools'; p._tools=bar;
+  var q=document.createElement('input'); q.type='search'; q.className='find'; q.placeholder='Find an item or shop'; q.setAttribute('aria-label','Find an item or shop');
+  var msg=document.createElement('p'); msg.className='nomatch'; msg.hidden=true; msg.setAttribute('role','status');
+  var chips=document.createElement('div'); chips.className='chips'; chips.setAttribute('role','group'); chips.setAttribute('aria-label','Filter by supermarket');
+  var pick='';
+  if(stores.length>1){[''].concat(stores).forEach(function(s){
+    var b=document.createElement('button'); b.type='button'; b.className='chip'; b.setAttribute('aria-pressed',s===''?'true':'false'); b.dataset.s=s;
+    var has=s&&LOGOS.indexOf(STORE_TXT(s))>=0, ic;
+    if(has){ic=document.createElement('img');ic.alt='';ic.src='/logo/'+STORE_TXT(s)}else{ic=document.createElement('i');ic.textContent=s?s.charAt(0):'*'}
+    b.append(ic,s||'All shops'); chips.appendChild(b);
+  });}
+  bar.append(q,chips,msg); p.querySelector('.ph').after(bar);
+  function apply(){
+    var term=q.value.trim().toLowerCase(), n=0;
+    p.querySelectorAll('details.more').forEach(function(d){ if(term||pick){ if(d._was===undefined)d._was=d.open; d.open=true; } else if(d._was!==undefined){ d.open=d._was; d._was=undefined } });
+    items.forEach(function(c){
+      var ok=(!pick||c.dataset.store===pick)&&(!term||c.textContent.toLowerCase().indexOf(term)>=0); if(ok)n++;
+      hide(c,!ok);
+    });
+    [].forEach.call(p.querySelectorAll('.grp'),function(g){var any=false,e=g.nextElementSibling;
+      while(e&&!e.classList.contains('grp')){if(e.querySelector('.cell:not(.gone)'))any=true;e=e.nextElementSibling}
+      g.style.display=any||(!term&&!pick)?'':'none'});
+    msg.hidden=n>0; msg.textContent=n?'':'Nothing matches that. Clear the search or pick "All shops".';
+  }
+  function hide(c,off){
+    clearTimeout(c._t);
+    if(reduce){c.classList.toggle('gone',off);c.hidden=off;return}
+    if(off){if(c.hidden)return;c.classList.add('gone');c._t=setTimeout(function(){c.hidden=true},230)}
+    else{if(c.hidden){c.hidden=false;void c.offsetWidth}c.classList.remove('gone')}
+  }
+  q.addEventListener('input',apply);
+  chips.addEventListener('click',function(e){var b=e.target.closest('.chip'); if(!b)return; pick=b.dataset.s;
+    [].forEach.call(chips.children,function(x){x.setAttribute('aria-pressed',x===b?'true':'false')}); apply()});
+}
+/* 7. click a number to see how it is made */
+var note=document.getElementById('how'), noteFor=null;
+function closeHow(){note.hidden=true; if(noteFor){noteFor.setAttribute('aria-expanded','false');noteFor=null}}
+document.addEventListener('click',function(e){
+  var h=e.target.closest('[data-how]');
+  if(!h){if(!e.target.closest('#how'))closeHow();return}
+  e.preventDefault(); var same=noteFor===h; closeHow(); if(same||!HOW[h.dataset.how])return;
+  note.textContent=HOW[h.dataset.how]; note.hidden=false; noteFor=h; h.setAttribute('aria-expanded','true');
+  var r=h.getBoundingClientRect(), w=note.offsetWidth, x=Math.max(12,Math.min(innerWidth-w-12,r.left)), y=r.bottom+8;
+  if(y+note.offsetHeight>innerHeight-8)y=Math.max(8,r.top-note.offsetHeight-8);
+  note.style.left=x+'px'; note.style.top=y+'px';
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeHow()});
+[].forEach.call(document.querySelectorAll('[data-how]'),function(h){h.setAttribute('aria-expanded','false');h.setAttribute('aria-describedby','how')});
+/* 8. start, and arrow keys step between screens */
 window.addEventListener('hashchange',show); show();
-document.addEventListener('keydown',function(e){{
+window.addEventListener('load',function(){if(!location.hash)return;window.scrollTo({top:0,behavior:'instant'})});
+document.addEventListener('keydown',function(e){
   if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight'||e.target.closest('input,textarea'))return;
-  var cur=panels.filter(function(p){{return !p.hidden}})[0], s=cur&&cur.querySelectorAll('.step');
-  var a=[].slice.call(s||[]).filter(function(x){{return e.key==='ArrowLeft'?x.textContent.trim().charAt(0)==='‹':x.textContent.trim().slice(-1)==='›'}})[0];
+  var cur=panels.filter(function(p){return !p.hidden})[0], s=cur&&cur.querySelectorAll('.step');
+  var a=[].slice.call(s||[]).filter(function(x){return e.key==='ArrowLeft'?x.textContent.trim().charAt(0)==='‹':x.textContent.trim().slice(-1)==='›'})[0];
   if(a)location.hash=a.getAttribute('href');
-}});
+});
+})();
 </script>
-</body></html>"""
+</body></html>
+"""

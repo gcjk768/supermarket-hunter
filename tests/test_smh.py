@@ -142,6 +142,7 @@ def test_web_page(tmp_path):
     eggs = page.split('id="s0"')[1].split('id="s1"')[0]
     assert 1 < eggs.count('class="cell"') + 1 <= web.PER_STAPLE                    # winner + more cards, capped
     assert "Prices checked Thu 08 Oct" in page            # the data date, not today
+    assert "smh-theme" in page   # theme chosen before first paint
 
 
 def test_product_photo():
