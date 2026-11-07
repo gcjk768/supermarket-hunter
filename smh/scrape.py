@@ -26,7 +26,10 @@ log = logging.getLogger(__name__)
 JINA = "https://r.jina.ai/"
 PRICE = re.compile(r"\$\d+(?:\.\d+)?")
 UNIT = re.compile(r"(?:(\d+)\s*[xX]\s*)?(\d+(?:\.\d+)?)\s*(kg|g|l|ml|s)\b", re.I)
-SKIP = re.compile(r"^Ad\b|^(?-i:Ad(?=[A-Z]))|\bseeds?\b|out of stock", re.I)   # sponsored rows: "Ad …" (browser: "AdSupreme…")
+SKIP = re.compile(r"^(?:\+\d+\s*)?(?:Ad\b|(?-i:Ad(?=[A-Z])))|\bseeds?\b|out of stock", re.I)   # sponsored rows: "Ad …" (browser: "AdSupreme…", "+1 AdThe…" behind a badge)
+# Words that mark a different product that merely names the staple: cat litter under tofu, prayer ghee, broth under pork.
+# ponytail: a word list, extend it when a new stray shows up on the page.
+NOT_THE_ITEM = re.compile(r"\b(?:litter|prayer|plant[- ]based|broth|sauce)\b", re.I)
 FP_LINE = re.compile(r"^\[(.*)\]\((https://www\.fairprice\.com\.sg/product/[^)]+)\)", re.M)
 CS_LINE = re.compile(r"^\[(?:(\d+)% off )?(\$\d+(?:\.\d+)?) (?:(\$\d+(?:\.\d+)?) )?([^\]]+)\]\((https://coldstorage\.com\.sg/product/[^)]+)\)", re.M | re.I)   # the browser says "5% OFF"
 RM_LINE = re.compile(r"^\[(.*)\]\((https://www\.lazada\.sg/products/[^)]+)\)", re.M)
@@ -289,7 +292,10 @@ def _mentions(name: str, item: str) -> bool:
 def relevant(name: str, q: str, known=EMOJI) -> bool:
     """Drop a product that names a DIFFERENT known item and not the one asked for: Farm Choice eggs come back for
     'chicken', garlic for 'onion'. Synonyms stay (Cai Xin for choy sum, Tau Kwa for tofu).
-    ponytail: only items in `known` are caught; add a word to cards.EMOJI when a new stray shows up."""
+    ponytail: only items in `known` are caught; add a word to cards.EMOJI when a new stray shows up.
+    A NOT_THE_ITEM word drops it too (unless the staple itself is, say, "chicken broth")."""
+    if (m := NOT_THE_ITEM.search(name)) and m[0].lower() not in q.lower():
+        return False
     return _mentions(name, q) or not any(_mentions(name, k) for k in known if k != q)
 
 

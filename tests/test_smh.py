@@ -159,6 +159,39 @@ def test_relevant():
     assert scrape.relevant("Blush Cocktail Truss Tomatoes 250g", "tomato")          # plural
     assert scrape.relevant("Kampong Chicken Eggs 10s", "eggs")                     # names both: kept
     assert scrape.SKIP.search("AdSupreme Basmati 1kg") and not scrape.SKIP.search("Adzuki Beans 500g")   # sponsored, not "Ad…" words
+    # 2026-11-07 page: a "+1" badge in front hid the ad, and these won or ranked as best value
+    assert scrape.SKIP.search("+1 AdThe Little Rice Company Wholegrain Brown Rice - Low Gi 5kg")
+    assert not scrape.SKIP.search("+1 FairPrice Vegetable Oil 5L | Halal")
+    assert not scrape.relevant("Aatas Cat Charcoal Tofu Cat Litter 6L", "tofu")
+    assert not scrape.relevant("POOJA GHEE 300ML (SRI MAHALAKSHMI POOJA GHEE) PRAYER GHEE", "ghee")
+    assert not scrape.relevant("ALTN Plant-Based Fish Fillets 400g", "fish fillet")
+    assert not scrape.relevant("Swanson Pork Bone Broth 500ml", "pork")
+    assert not scrape.relevant("Lee Kum Kee Fried Cod Fillet Sauce 50g", "fish fillet")
+    assert scrape.relevant("Lee Kum Kee Light Soy Sauce 500ml", "soy sauce")       # the staple's own word
+    assert scrape.relevant("Fortune Pasar Tau Kwa 3 x 150g | Halal", "tofu")        # synonym winner stays
+    assert scrape.relevant("FairPrice Snacks - Muruku (Fine) 330g | Halal", "murukku")   # shop's spelling stays
+
+
+def test_the_winner_is_priced_in_the_staples_own_unit(tmp_path):
+    """2026-11-07: Drinking Water ($/100ml) won choy sum ($/100g): unit prices in different units were compared."""
+    from smh import web
+    st = Store(tmp_path)
+    row = lambda name, url, up, unit: dict(store="RedMart", name=name, price=1.0, was=None, promo="", url=url,  # noqa: E731
+                                           unit_price=up, unit=unit, image="", sold=None)
+    st.save(date(2026, 11, 7), "choy sum", [
+        row("RedMart Pure Drinking Water (12 x 1.5L) - Case", "https://www.lazada.sg/products/w", 0.036, "/100ml"),
+        row("RedMart Chye Sim Malaysia 220G", "https://www.lazada.sg/products/c1", 0.50, "/100g"),
+        row("China Baby Chye Sim 200g", "https://www.lazada.sg/products/c2", 0.675, "/100g")])
+    d = web.staple_data(st, "choy sum", [])
+    assert d["winner"]["name"] == "RedMart Chye Sim Malaysia 220G"
+    assert all("Water" not in r["name"] for r in d["rows"])   # nor listed (best sellers, store panel)
+    st.save(date(2026, 11, 7), "eggs", [
+        row("Pasar Fresh Eggs 550g", "https://www.lazada.sg/products/e1", 0.52, "/100g"),
+        row("Seng Choon Eggs 600g", "https://www.lazada.sg/products/e2", 0.55, "/100g"),
+        row("Dasoon Fresh Eggs 10S", "https://www.lazada.sg/products/e3", 0.31, "/each")])
+    d = web.staple_data(st, "eggs", [])
+    assert d["winner"]["name"] == "Pasar Fresh Eggs 550g"                    # $/each never beats $/100g
+    assert any(r["name"] == "Dasoon Fresh Eggs 10S" for r in d["rows"])      # but eggs by count stay listed
 
 
 def test_each_store_keeps_its_latest_run(tmp_path):

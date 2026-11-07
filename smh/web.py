@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 import urllib.request
+from collections import Counter
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -130,12 +131,22 @@ def staple_data(st: Store, staple: str, brands: list[str]) -> dict | None:
     for r in recent:
         latest[r["store"]] = max(latest.get(r["store"], ""), r["day"])
     rows = [r for r in recent if r["day"] == latest[r["store"]]]
-    rows = [r for r in rows if scrape.relevant(r["name"], staple)]   # rows saved before the relevance filter existed
+    # rows saved before the relevance and sponsored filters existed (or were fixed) are dropped here too
+    rows = [r for r in rows if scrape.relevant(r["name"], staple) and not scrape.SKIP.search(r["name"])]
     if not rows:
         return None
     stores = sorted({r["store"] for r in rows}, key=lambda s: cards.STORE_ORDER.index(s) if s in cards.STORE_ORDER else 99)
-    bests = [cards.best_of([r for r in rows if r["store"] == s], brands) for s in stores]
-    winner = min(bests, key=lambda r: r["unit_price"] if r["unit_price"] is not None else 1e9)
+    # Unit prices only compare within one unit: the staple's most common one wins first (Drinking Water at $/100ml
+    # beat choy sum at $/100g). A store with only other-unit rows still shows, it just cannot win.
+    units = Counter(r["unit"] for r in rows if r["unit_price"] is not None)
+    own = units.most_common(1)[0][0] if units else None
+    # A row in another unit that does not even name the staple is a stray (the water under choy sum, which the
+    # best-sellers and store panels list too); eggs priced per egg still say "eggs", so they stay.
+    names = [staple] + scrape.ALSO.get(staple, [])
+    rows = [r for r in rows if r["unit"] in (own, None) or any(scrape._mentions(r["name"], n) for n in names)]
+    bests = [cards.best_of([r for r in rows if r["store"] == s and r["unit"] == own]
+                           or [r for r in rows if r["store"] == s], brands) for s in stores]
+    winner = min(bests, key=lambda r: (r["unit"] != own, r["unit_price"] if r["unit_price"] is not None else 1e9))
     deal = next((r for r in rows if (r["promo"] or r["was"]) and r not in bests and cards.near(r, winner)), None)
     shown = bests + ([deal] if deal else [])
     # the rest, cheapest per unit first; same unit and at most 2x the best (cards.near) so egg white never lists under eggs
