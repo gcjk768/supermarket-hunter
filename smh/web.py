@@ -200,7 +200,7 @@ def grid_html(cells: list[str], cls: str = "grid", show: int = SHOW) -> str:
     """The first `show` cards, the rest folded under one big 'Show N more' button (native <details>: works without script)."""
     out = f'<div class="{cls}">{"".join(cells[:show])}</div>'
     if len(cells) > show:
-        out += (f'<details class="more"><summary>Show {len(cells) - show} more</summary>'
+        out += (f'<details class="more"><summary data-p>Show {len(cells) - show} more</summary>'
                 f'<div class="{cls}">{"".join(cells[show:])}</div></details>')
     return out
 
@@ -359,7 +359,7 @@ def store_panel(pid: str, store: str, staples: list[str], datas: dict, cfg: dict
         sub = f"No shelf prices here: {esc(why)}." + (" Below: deals from its flyer and promotion pages." if flyer_items else "")
         body = (f'<div class="flyer-grid">{"".join(flyer_card(it) for it in flyer_items[:24])}</div>' if flyer_items
                 else '<p class="empty">No flyer deals read for this store this week.</p>')
-        body += f'<p><a class="shop" href="{esc(safe_url(shop))}" target="_blank" rel="noopener">Visit {esc(store)} online →</a></p>'
+        body += f'<p data-p><a class="shop" href="{esc(safe_url(shop))}" target="_blank" rel="noopener">Visit {esc(store)} online →</a></p>'
         extra = "panel-scroll"
     return panel(pid, "", store, "", sub, body, steps, extra, logo=logo_img(data_dir, store, "ph-logo"),
                  style=f' style="--store:{STORE_COLOR.get(store, "#555")}"')
@@ -785,7 +785,8 @@ footer a{color:var(--good)}
    2. Scroll: blocks rise, grow and fade in as they enter the viewport, tied to the
       scroll position (same feel as --in on the portfolio).
 
-   Mark blocks with data-p (cards, sections, table wrappers). Mark the top bar with
+   Mark blocks with data-p (cards, sections, table wrappers; the attribute's value
+   is ignored, so do not reuse data-p for app data). Mark the top bar with
    data-mk-nav when it is not the first <header>/<nav> child of <body>. One page must
    never have two elements with the same view-transition-name, or the page change
    is skipped. For a tab switch done in JS on one page, wrap the DOM change:
@@ -793,7 +794,12 @@ footer a{color:var(--good)}
 
 @view-transition { navigation: auto; }
 
-body > :is(header, nav):first-child, [data-mk-nav] { view-transition-name: mk-nav; }
+/* Desktop only: a view-transition-name makes the bar a stacking context, and on
+   phones a bar often holds a position:fixed dock or drawer that would then be
+   painted under the page and could not be tapped (seen on three sites, 2026-12-06). */
+@media (min-width: 1100px) {
+  body > :is(header, nav):first-child, [data-mk-nav] { view-transition-name: mk-nav; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
@@ -805,7 +811,8 @@ body > :is(header, nav):first-child, [data-mk-nav] { view-transition-name: mk-na
     [data-p] {
       animation: mk-rise linear both;
       animation-timeline: view();
-      animation-range: entry 0% cover 28%;
+      /* ends when the block is fully in view, so the last block of a page can finish */
+      animation-range: entry 0% entry 100%;
     }
   }
 }

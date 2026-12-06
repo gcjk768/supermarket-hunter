@@ -8,6 +8,7 @@ services:
     pull_policy: build
     image: supermarket-hunter:local
     container_name: supermarket-hunter
+    mem_limit: 1g              # a runaway process cannot starve the NAS (2026-12-06)
     restart: unless-stopped
     init: true
     # scrape-net: the shared Playwright server (ws://playwright:3000) for pages Jina cannot read. External network, so no new
