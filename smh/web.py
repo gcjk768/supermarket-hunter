@@ -279,7 +279,7 @@ def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], 
            + " · biggest saving first")
     em = lambda s_: cards.EMOJI.get(s_, "🛒")   # noqa: E731
     cells = "".join(
-        f'<h3 class="grp">{em(s_)} {esc(s_.title())}<small>{len(items)} on offer</small></h3>'
+        f'<h3 class="grp" data-p>{em(s_)} {esc(s_.title())}<small>{len(items)} on offer</small></h3>'
         + grid_html([cell(r, "🆕 new today" if not old else "", cfg["brands"].get(s_, []), em(s_)) for old, _, r in items], "grid")
         for s_, items in groups)
     stat = lambda key, n, label, suf="": (   # noqa: E731  a headline number: counts up, click to see how it is made
@@ -774,10 +774,55 @@ footer a{color:var(--good)}
   .find{max-width:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.ph h2{background:none;-webkit-text-fill-color:currentColor}}
+/* motion kit start */
+/* motion kit: the portfolio site's motion for every other site. Source of truth:
+   "NAS and Infra/motion-kit/motion.css". Copy it into the app unchanged and link it
+   after the app's own stylesheet. Pure CSS: a browser without these features, or a
+   visitor who asked for reduced motion, gets the plain page with everything visible.
+
+   1. Page change (navbar click to another page): the old page lifts away and the new
+      one rises in. The top bar stays still. Needs normal <a href> links, same origin.
+   2. Scroll: blocks rise, grow and fade in as they enter the viewport, tied to the
+      scroll position (same feel as --in on the portfolio).
+
+   Mark blocks with data-p (cards, sections, table wrappers). Mark the top bar with
+   data-mk-nav when it is not the first <header>/<nav> child of <body>. One page must
+   never have two elements with the same view-transition-name, or the page change
+   is skipped. For a tab switch done in JS on one page, wrap the DOM change:
+   document.startViewTransition ? document.startViewTransition(change) : change()  */
+
+@view-transition { navigation: auto; }
+
+body > :is(header, nav):first-child, [data-mk-nav] { view-transition-name: mk-nav; }
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+
+  ::view-transition-old(root) { animation: mk-out 0.22s ease-in both; }
+  ::view-transition-new(root) { animation: mk-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+  @supports (animation-timeline: view()) {
+    [data-p] {
+      animation: mk-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 28%;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}
+
+@keyframes mk-out { to { opacity: 0; transform: translateY(-18px) scale(0.985); } }
+@keyframes mk-in { from { opacity: 0; transform: translateY(36px) scale(0.985); } }
+/* translate/scale, not transform: a block's own hover transform keeps working */
+@keyframes mk-rise { from { opacity: 0; translate: 0 60px; scale: 0.94; } }
+/* motion kit end */
 </style></head>
 <body>
 <div class="glow" aria-hidden="true"><i></i><i></i></div>
-<header class="top">
+<header class="top" data-mk-nav>
   <div class="brand"><i aria-hidden="true">🛒</i><span>Today's Best Buys<b>今日好价</b></span></div>
   <div class="top-r">
     <span class="fresh" data-at="@@at@@">@@fresh@@<span class="ago"></span></span>
@@ -904,7 +949,7 @@ document.addEventListener('click',function(e){
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeHow()});
 [].forEach.call(document.querySelectorAll('[data-how]'),function(h){h.setAttribute('aria-expanded','false');h.setAttribute('aria-describedby','how')});
 /* 8. start, and arrow keys step between screens */
-window.addEventListener('hashchange',show); show();
+window.addEventListener('hashchange',function(){if(!reduce&&document.startViewTransition)document.startViewTransition(show);else show()}); show();
 window.addEventListener('load',function(){if(!location.hash)return;window.scrollTo({top:0,behavior:'instant'})});
 document.addEventListener('keydown',function(e){
   if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight'||e.target.closest('input,textarea'))return;
