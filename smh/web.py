@@ -186,7 +186,7 @@ def cell(r: dict, label: str, brands: list[str], em: str) -> str:
     """One product card, all of it one big link: photo | store, name, big price, deal chip + per-100g."""
     dl = deal_text(r)
     pct = round(100 * (r["was"] - r["price"]) / r["was"]) if r.get("was") and r.get("price") and r["was"] > r["price"] else 0
-    return (f'<a class="cell" data-store="{esc(r["store"])}" href="{esc(safe_url(r["url"]))}" target="_blank" rel="noopener" '
+    return (f'<a class="cell" data-p data-store="{esc(r["store"])}" href="{esc(safe_url(r["url"]))}" target="_blank" rel="noopener" '
             f'style="--store:{STORE_COLOR.get(r["store"], "#555")}">'
             + (f'<span class="burst" aria-hidden="true">-{pct}%</span>' if pct else "")
             + f'{photo(r, "cell-img", em)}<span class="cell-body">'
@@ -212,7 +212,7 @@ def logo_img_slug(store: str, cls: str) -> str:
 def tag_html(w: dict, d: dict, brands: list[str], em: str, kicker: str = "Best value") -> str:
     dl = deal_text(w)
     url = esc(safe_url(w["url"]))
-    return (f'<div class="tag" style="--store:{STORE_COLOR.get(w["store"], "#555")}">'
+    return (f'<div class="tag" data-p style="--store:{STORE_COLOR.get(w["store"], "#555")}">'
             f'<a class="tag-link" href="{url}" target="_blank" rel="noopener"><span class="hole" aria-hidden="true"></span>'
             f'{photo(w, "tag-img", em)}'
             f'<span class="tag-kicker">{esc(kicker)}{" · ★ trusted brand" if cards.is_brand(w, brands) else ""}</span>'
@@ -283,7 +283,7 @@ def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], 
         + grid_html([cell(r, "🆕 new today" if not old else "", cfg["brands"].get(s_, []), em(s_)) for old, _, r in items], "grid")
         for s_, items in groups)
     stat = lambda key, n, label, suf="": (   # noqa: E731  a headline number: counts up, click to see how it is made
-        f'<button type="button" class="stat" data-how="{key}"><b data-count="{n}">{n}{suf}</b><span>{label}</span></button>')
+        f'<button type="button" class="stat" data-p data-how="{key}"><b data-count="{n}">{n}{suf}</b><span>{label}</span></button>')
     stats = (f'<div class="stats">{stat("promos", total, "on offer")}{stat("new", n_new, "new today")}'
              f'{stat("top", top, "biggest saving", "%")}{stat("stores", len(order), "supermarkets")}</div>') if cells else ""
     body = (f'{stats}<div class="shelf shelf-store"><div>{cells}</div></div>' if cells
@@ -329,7 +329,7 @@ def flyers_saved(path: Path) -> datetime | None:
 def flyer_card(it: dict, src: str = "") -> str:
     r = it.get("row") or {}
     price = f'<b>{cards.money(r["price"])}</b>' if r.get("price") is not None else ""
-    return (f'<a class="flyer" href="{esc(safe_url(it.get("url", "")))}" target="_blank" rel="noopener" '
+    return (f'<a class="flyer" data-p href="{esc(safe_url(it.get("url", "")))}" target="_blank" rel="noopener" '
             f'data-store="{esc(it.get("store", src))}" style="--store:{STORE_COLOR.get(it.get("store"), "#555")}">{pill(it.get("store", src))}'
             f'<span class="flyer-title">{esc(it.get("title", "")[:90])}</span>'
             f'<span class="flyer-detail">{price} {esc(it.get("detail") or "")}</span></a>')
@@ -752,9 +752,9 @@ a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{o
 .empty{color:var(--muted);font-family:var(--mono)}
 footer{color:var(--muted);font:400 .8rem/1.6 var(--mono);padding:1.5rem var(--gut) 1.5rem;text-transform:uppercase;letter-spacing:.04em}
 footer a{color:var(--good)}
-/* entrance: tiles tumble in as a diagonal wave (class .in is added by the script) */
-.m .in{animation:enter .7s cubic-bezier(.2,.9,.25,1.15) backwards;animation-delay:calc(var(--i,0)*60ms)}
-@keyframes enter{from{opacity:0;transform:translateY(46px) rotate(2.5deg) scale(.9)}}
+/* tile entrance: the motion kit's scroll-tied reveal (data-p). Not on the best-value tile while it is sticky (desktop):
+   a sticky tile taller than a short window could never finish entering and would stay faded */
+@media (min-width:900px){.tag[data-p]{animation:none}}
 @media (max-width:1180px){.shelf{grid-template-columns:minmax(260px,1fr) 1.4fr}}
 @media (max-width:899px){
   .top{flex-wrap:wrap;padding:.6rem var(--gut)} .brand{font-size:.95rem} .top-r{margin-left:0;width:100%;justify-content:space-between}
@@ -882,14 +882,7 @@ function count(el){
     el.textContent=k<1?head+v.toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec})+tail:full;
     if(k<1)el._raf=requestAnimationFrame(step)})(t0);
 }
-/* 4. entrance: the first tiles of a screen tumble in one after another */
-function enter(host){
-  if(!root.classList.contains('m'))return;
-  var items=[].slice.call(host.querySelectorAll('.stat,.tag,.cell,.flyer')).filter(function(e){return !e.closest('details:not([open])')&&!e.hidden});
-  items.forEach(function(e){e.classList.remove('in')}); void host.offsetWidth;
-  items.forEach(function(e,i){e.style.setProperty('--i',Math.min(i,13));e.classList.add('in')});
-}
-document.addEventListener('toggle',function(e){if(e.target.classList&&e.target.classList.contains('more')&&e.target.open)enter(e.target)},true);
+/* 4. (tile entrance is CSS only now: the motion kit's data-p reveal) */
 /* 5. one category per screen: the URL hash picks the panel (#s0, #top, #flyers); arrow keys step through them */
 var panels=[].slice.call(document.querySelectorAll('.panel')), links=[].slice.call(document.querySelectorAll('.aisle,.shop-tile')), rib=document.querySelector('.aisles');
 function show(){
@@ -899,7 +892,7 @@ function show(){
       if(a.classList.contains('aisle'))rib.scrollTo({left:a.offsetLeft-rib.clientWidth/2+a.offsetWidth/2,behavior:reduce?'auto':'smooth'});
     }else a.removeAttribute('aria-current')});
   window.scrollTo({top:0,behavior:'instant'}); closeHow();
-  tools(cur); [].forEach.call(cur.querySelectorAll('[data-count]'),count); enter(cur);
+  tools(cur); [].forEach.call(cur.querySelectorAll('[data-count]'),count);
 }
 /* 6. search box + store chips on screens with cards; filtered cards fade and shrink out, then leave the layout */
 var STORE_TXT=function(s){return s.toLowerCase().replace(/[^a-z0-9]/g,'')};
