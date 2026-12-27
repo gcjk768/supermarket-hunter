@@ -144,6 +144,7 @@ def staple_data(st: Store, staple: str, brands: list[str]) -> dict | None:
     # best-sellers and store panels list too); eggs priced per egg still say "eggs", so they stay.
     names = [staple] + scrape.ALSO.get(staple, [])
     rows = [r for r in rows if r["unit"] in (own, None) or any(scrape._mentions(r["name"], n) for n in names)]
+    stores = [s for s in stores if any(r["store"] == s for r in rows)]
     bests = [cards.best_of([r for r in rows if r["store"] == s and r["unit"] == own]
                            or [r for r in rows if r["store"] == s], brands) for s in stores]
     winner = min(bests, key=lambda r: (r["unit"] != own, r["unit_price"] if r["unit_price"] is not None else 1e9))
