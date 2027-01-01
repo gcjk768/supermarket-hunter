@@ -794,7 +794,7 @@ footer a{color:var(--good)}
   .cell{flex-direction:row;align-items:stretch} .cell-img{width:112px;height:auto;min-height:130px}
   .cell-body{padding:.8rem 1rem 1.2rem;flex:1;justify-content:center}
   .grid .cell:nth-child(n){grid-column:auto;flex-direction:row} .grid .cell:nth-child(n) .cell-img{width:112px;min-height:130px} .grid .cell:nth-child(n) .cell-price{font-size:2rem}
-  .burst{width:52px;height:52px;font-size:.8rem;right:auto;left:.3rem;top:.3rem} .cell-label{display:none} .ph h2{font-size:clamp(1.9rem,8.6vw,3rem)}
+  .burst{width:52px;height:52px;font-size:.8rem;right:auto;left:.3rem;top:.3rem} .ph h2{font-size:clamp(1.9rem,8.6vw,3rem)}
   .find{max-width:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.ph h2{background:none;-webkit-text-fill-color:currentColor}}
