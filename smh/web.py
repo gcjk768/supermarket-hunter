@@ -727,7 +727,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{o
 .cell:hover .cell-img{transform:scale(1.07)}
 .cell-img.emoji{font-size:3.4rem;overflow:hidden;padding:0}
 .cell-body{display:flex;flex-direction:column;gap:.3rem;min-width:0;padding:.85rem 1.1rem 1.4rem}
-.cell-top{display:flex;gap:.5rem;align-items:center;white-space:nowrap;overflow:hidden}
+.cell-top{display:flex;flex-wrap:wrap;gap:.3rem .5rem;align-items:center}
 .pill{display:inline-flex;align-items:center;gap:.35rem;background:var(--store);color:#fff;font:500 .72rem var(--mono);text-transform:uppercase;letter-spacing:.04em;padding:.14rem .7rem .14rem .16rem;border-radius:999px;white-space:nowrap}
 .pill:not(:has(img)){padding-left:.7rem}
 .pill-logo{height:20px;width:28px;object-fit:contain;background:#fff;border-radius:999px;padding:1px 3px}
