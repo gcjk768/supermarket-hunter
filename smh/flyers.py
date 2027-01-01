@@ -1,5 +1,7 @@
 """Promo sources that are not per-item search pages: FairPrice /promotions (the owner's named personal-use exception, 2026-10-08),
-Sheng Siong's official RSS flyer (JPG read by Claude), Giant's promotion page (campaigns), singpromos.com tag pages (allowed by robots).
+Sheng Siong's official RSS flyer (JPG read by Claude; the feed has answered the NAS with an anti-bot page since 2026-10-09, so it is
+asked once a day and otherwise left alone), Prime's weekly flyer picture, Giant's promotion page (campaigns), singpromos.com tag
+pages (post titles only; its robots.txt allows general clients and bars Claude's own crawlers, so nothing from it goes to Claude).
 Each source returns a list of dicts: {source, title, detail, url, price?, store, key}. Best effort: a failing source logs and returns []."""
 from __future__ import annotations
 
@@ -30,8 +32,7 @@ FLYER_SCHEMA = {"type": "object", "properties": {"valid": {"type": "string"}, "i
 
 
 def _get(url: str, timeout: int = 90) -> bytes:
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "supermarket-hunter/1.0 (+personal use)"}),
-                                  timeout=timeout).read()
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": scrape.UA}), timeout=timeout).read()
 
 
 def _key(*parts) -> str:
@@ -40,7 +41,7 @@ def _key(*parts) -> str:
 
 # ---- FairPrice /promotions: real product rows, parsed like a search page ----
 def fairprice(staples: list[str]) -> list[dict]:
-    md = scrape.fetch("https://www.fairprice.com.sg/promotions", scrape.FP_LINE)
+    md = scrape.fetch("https://www.fairprice.com.sg/promotions", scrape.FP_LINE, route="jina-only")   # the exception names Jina
     rows = scrape.parse_fairprice(md)
     out = []
     for r in rows:
@@ -65,11 +66,13 @@ def _match(name: str, staples: list[str]) -> str:
 # ---- Sheng Siong: official RSS -> flyer JPG -> Claude reads it ----
 def shengsiong_flyers(days: int = 21, now: datetime | None = None) -> list[dict]:
     """Recent promo posts with a flyer image: [{title, published, image, link}]."""
+    if scrape.blocked(SS_FEED):
+        return []
     raw = _get(SS_FEED, 30)
     if b"incapsula" in raw[:4000].lower() or not raw.lstrip().startswith(b"<?xml"):
-        # the feed answers the NAS with an anti-bot page (seen 2026-10-09): blocked, not worked around
-        from . import vault
-        vault.log_event("⛔", "Sheng Siong flyer feed blocked", "anti-bot page instead of RSS, skipped", "Sheng Siong")
+        # the feed answers the NAS with an anti-bot page (since 2026-10-09): blocked, not worked around, and asked
+        # once a day from now on, not at every full refresh (scrape._block logs it once and keeps it across restarts)
+        scrape._block(SS_FEED, "anti-bot page instead of the Sheng Siong flyer feed")
         return []
     root = ET.fromstring(raw)
     out, cutoff = [], (now or datetime.now(timezone.utc)) - timedelta(days=days)
@@ -180,10 +183,12 @@ def singpromos(staples: list[str], sleep=time.sleep) -> list[dict]:
     return out
 
 
-def collect(staples: list[str], data_dir: Path, sleep=time.sleep) -> dict[str, list[dict]]:
-    """source name -> items. Every source is best effort."""
+def collect(staples: list[str], data_dir: Path, sleep=time.sleep, fairprice_items: list[dict] | None = None) -> dict[str, list[dict]]:
+    """source name -> items. Every source is best effort. fairprice_items: the /promotions rows when the refresh has
+    read that page already (it was fetched twice per full refresh until 2027-01-01)."""
     sections = {}
-    for name, fn in (("FairPrice", lambda: fairprice(staples)), ("Sheng Siong", lambda: shengsiong(staples, data_dir)),
+    for name, fn in (("FairPrice", lambda: fairprice(staples) if fairprice_items is None else fairprice_items),
+                     ("Sheng Siong", lambda: shengsiong(staples, data_dir)),
                      ("Prime", lambda: prime(staples, data_dir)),
                      ("Giant", lambda: giant(staples)), ("singpromos", lambda: singpromos(staples, sleep))):
         try:

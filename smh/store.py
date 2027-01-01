@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import statistics
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -86,3 +87,14 @@ class Store:
         row = self.db.execute("SELECT MIN(unit_price) m FROM prices WHERE url=? AND day<? AND day>=?",
                               (url, before.isoformat(), (before - timedelta(weeks=weeks)).isoformat())).fetchone()
         return row["m"] if row else None
+
+    def usual(self, query: str, before: date, days: int = 28, least: int = 7) -> dict[str, float]:
+        """url -> the product's usual price: its median over the `days` before `before`, for products seen on at least
+        `least` of those days. A "promotion" at that price is the normal price with a sticker on it.
+        ponytail: one scan of 4 weeks of rows per item (about +0.3 s on a page view at 135,000 rows); share one scan
+        or add an index on (query, day) when the page feels slow."""
+        seen: dict[str, list[float]] = {}
+        for r in self.db.execute("SELECT url, price FROM prices WHERE query=? AND day<? AND day>=?",
+                                 (query, before.isoformat(), (before - timedelta(days=days)).isoformat())):
+            seen.setdefault(r["url"], []).append(r["price"])
+        return {u: statistics.median(p) for u, p in seen.items() if len(p) >= least}

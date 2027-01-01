@@ -23,6 +23,11 @@ def test_per_unit():
     assert (round(u, 2), lbl) == (0.5, "/100g")   # weight beats count
     assert round(scrape.per_unit("Seng Choon 60 G Farm Fresh Eggs 10s", 3.88)[0], 2) == 0.65   # 60 G is one egg: x10
     assert round(scrape.per_unit("Chew Eggs 55g (10 per pack)", 4.0)[0], 2) == 0.73
+    # 2027-01-01: fresh fruit and egg trays that only say how many pieces had "no pack size" and could not be compared
+    assert scrape.per_unit("Pasar Fresh Eggs 30 per pack", 6.0) == (0.2, "each")
+    assert scrape.per_unit("Freshstory Hong Mei Ren Mandarin Orange 8 to 12 per pack", 9.6) == (1.2, "each")   # the smaller count
+    assert scrape.per_unit("Honey Murcott Mandarins 5PCS", 5.0) == (1.0, "each")
+    assert scrape.per_unit("New Moon Abalone (4 - 5pcs) 425g", 42.5)[1] == "/100g"   # a weight still beats the count
 
 
 def test_parse():
@@ -37,8 +42,11 @@ def test_parse():
 
 
 def test_search_merges_stores(monkeypatch):
+    monkeypatch.setattr(scrape, "_quiet_until", {})
+    monkeypatch.setattr(scrape, "STATE", None)
     monkeypatch.setattr(scrape, "fetch", lambda url, line, sleep, route: MD)
     monkeypatch.setattr(scrape, "relevant", lambda name, q: True)   # merging only; relevance has its own test
+    monkeypatch.setattr(scrape, "ONCE_A_DAY", {"FairPrice"})
     two = {"FairPrice": ("https://example.test/fp?q={}", scrape.FP_LINE, "browser"),
            "Cold Storage": ("https://example.test/cs?q={}", scrape.CS_LINE, "jina")}
     rows = scrape.search("eggs", stores=two, sleep=lambda s: None)
@@ -105,6 +113,13 @@ def test_flyer_sources(monkeypatch, tmp_path):
     sp = flyers.singpromos(["ice cream", "rice"], sleep=lambda s: None)
     assert len(sp) == 1 and sp[0]["store"] == "FairPrice" and sp[0]["staple"] == "ice cream"   # McDonald's out; same url once
     assert flyers._match("FairPrice Prices You'll Love", ["rice"]) == "" and flyers._match("Thai Rice 5kg", ["rice"]) == "rice"
+    # 2027-01-01: the Sheng Siong feed has answered with an anti-bot page since 2026-10-09 and was still asked at every full
+    # refresh (6 times a day). A blocked source is asked once a day.
+    monkeypatch.setattr(scrape, "_blocked_until", {})
+    monkeypatch.setattr(scrape, "STATE", None)
+    asked = []
+    monkeypatch.setattr(flyers, "_get", lambda url, timeout=90: asked.append(url) or b"<html>Request unsuccessful. Incapsula incident</html>")
+    assert flyers.shengsiong_flyers() == [] and flyers.shengsiong_flyers() == [] and len(asked) == 1
 
 
 def test_claude_parse():
@@ -170,6 +185,22 @@ def test_relevant():
     assert scrape.relevant("Lee Kum Kee Light Soy Sauce 500ml", "soy sauce")       # the staple's own word
     assert scrape.relevant("Fortune Pasar Tau Kwa 3 x 150g | Halal", "tofu")        # synonym winner stays
     assert scrape.relevant("FairPrice Snacks - Muruku (Fine) 330g | Halal", "murukku")   # shop's spelling stays
+    # 2027-01-01 page: each of these won its item or was a store's pick
+    assert not scrape.relevant("Sing Long Sambal Chilli Prawn 230g", "prawns")
+    assert not scrape.relevant("Myojo Chicken Abalone Tanmen Instant Noodles 5 x 80g", "abalone")
+    assert not scrape.relevant("Hosen Mandarin Oranges in Syrup 312g | Halal", "mandarin orange")
+    assert not scrape.relevant("Sing Long Pineapple Paste 1kg", "pineapple tart")
+    assert not scrape.relevant("Mix Pineapple Tart Buttery Redman 500G", "pineapple tart")
+    assert not scrape.relevant("Milo Chocolate Malt Milk UHT Packet Drink 24 x 200ml (CTN)", "milk")
+    assert not scrape.relevant("RedMart Sio Peck Chye Malaysia 220G", "choy sum")             # xiao bai cai, another vegetable
+    assert not scrape.relevant("SG Farmer's Market Xiao Bai Cai Singapore 200g", "choy sum")
+    assert scrape.relevant("RedMart Chye Sim Malaysia 220G", "choy sum") and scrape.relevant("Simply Finest Cai Xin Hua 300g", "choy sum")
+    assert scrape.relevant("Koka Ezy Cook Plain Noodles 375g | Halal", "noodles") and scrape.relevant("Rendang Paste 200g", "rendang paste")
+    assert not scrape.relevant("Soy Sauce Chicken Noodles 80g", "soy sauce")       # every such word is checked, not only the first
+    assert not scrape.relevant("Seafood King Sea Prawn Head + Shell 1KG Block - Ideal for Stock & Soup", "prawns")
+    assert not scrape.relevant("Shuanghui King of Kings 252g bagged premium ham sausage", "waxed sausage")
+    assert scrape.relevant("Delyco CNY Snack - Sunflower Pineapple Tart 350 G", "pineapple tart")   # "snack" is not on the list: it is one
+    assert scrape.relevant("Noya Rolled Pineapple Tarts 380g", "pineapple tart") and scrape.relevant("Fragrance Honey Bak Kwa Hamper 1 KG", "bak kwa")
 
 
 def test_the_winner_is_priced_in_the_staples_own_unit(tmp_path):
@@ -226,6 +257,17 @@ def test_redmart_cards():
     assert [(x["price"], x["was"]) for x in scrape.parse_redmart(nophoto)] == [(7.48, 10.08)]
     fp = scrape.parse_fairprice("[Save $0.30 $7.80 $8.10 Thai Rice 5kg](https://www.fairprice.com.sg/product/r)")
     assert (fp[0]["price"], fp[0]["promo"]) == (7.80, "Save $0.30")   # the saving is not the price
+    # 2027-01-01: RedMart's results also list Lazada marketplace sellers ("Coin save $…", shipped from abroad): 138 of 785
+    # rows that day, and several won. The coin amount was also read as a was-price, so each counted as a promotion.
+    coin = scrape._md_line("https://www.lazada.sg/products/pdp-i3.html", "Tomato | 3KG\nCoin save $0.48\n$9.50\n11 sold", "")
+    abroad = scrape._md_line("https://www.lazada.sg/products/pdp-i4.html", "Authentic Cantonese Sausage 500g\n$6.96\n38% Off\nChina", "")
+    assert scrape.parse_redmart(coin) == [] and scrape.parse_redmart(abroad) == []
+    assert scrape.parse_fairprice(coin, scrape.RM_LINE)[0]["was"] is None          # an amount below the price is not a was-price
+    flash = scrape._md_line("https://www.lazada.sg/products/pdp-i5.html",
+                            "Golden Sakura Whole Chicken 1.3KG\nLazFlash,only 15h left\n$7.90\n1.2K sold\nSingapore", "")
+    assert [x["name"] for x in scrape.parse_redmart(flash)] == ["Golden Sakura Whole Chicken 1.3KG"]   # the sale badge is not the name
+    own = scrape._md_line("https://www.lazada.sg/products/pdp-i6.html", "Red Beauty Mandarin Orange China 3kg\n$18.00\nSingapore", "")
+    assert len(scrape.parse_redmart(own)) == 1                                     # a country inside the name is fine
 
 
 def test_prime_flyer_url(monkeypatch, tmp_path):
@@ -270,6 +312,8 @@ def test_regular_checks_and_health(monkeypatch, tmp_path):
     t = lambda h, m=0: datetime(2026, 10, 9, h, m, tzinfo=tz)
     assert serve.full_due(t(11), t(8), 3) and not serve.full_due(t(10), t(8), 3)    # every 3 h ...
     assert not serve.full_due(t(23), t(8), 3) and not serve.full_due(t(6), None, 3)  # ... daytime only
+    # 2027-01-01: a check at 07:55 ran the whole full refresh and the 08:00 daily update repeated it straight after, every day
+    assert not serve.full_due(t(8, 30), None, 3) and serve.full_due(t(9), None, 3)   # the morning belongs to the 08:00 update
     import urllib.request
 
     class Ok:
@@ -322,21 +366,175 @@ def test_page_reads_while_a_refresh_writes(tmp_path):
     assert st.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
-def test_blocked_site_cools_off_and_redmart_once_a_day(monkeypatch):
+def test_blocked_site_cools_off_and_redmart_once_a_day(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(scrape, "fetch", lambda url, line, sleep, route: calls.append(url) or "")
     stores = {"RedMart": ("https://www.lazada.sg/catalog/?q={}", scrape.RM_LINE, "browser-card"),
               "Cold Storage": ("https://coldstorage.com.sg/search?q={}", scrape.CS_LINE, "jina")}
-    monkeypatch.setattr(scrape, "_last_read", {})
+    monkeypatch.setattr(scrape, "_quiet_until", {})
     monkeypatch.setattr(scrape, "_blocked_until", {})
-    scrape.start_pass()
+    monkeypatch.setattr(scrape, "STATE", tmp_path / "scrape_state.json")
     scrape.search("eggs", stores=stores, sleep=lambda s: None)
     assert any("lazada" in u for u in calls)                    # first full pass of the day: RedMart read
     calls.clear()
-    scrape.start_pass()                                         # 3 hours later
-    scrape.search("eggs", stores=stores, sleep=lambda s: None)
-    assert not any("lazada" in u for u in calls) and calls      # RedMart not again today; Cold Storage still read
+    scrape.search("eggs", stores=stores, sleep=lambda s: None)  # 3 hours later
+    assert calls == ["https://coldstorage.com.sg/search?q=eggs"]   # RedMart not again today; Cold Storage still read
     calls.clear()
     scrape._block("https://coldstorage.com.sg/search?q=eggs", "challenge page")
     scrape.search("eggs", stores=stores, sleep=lambda s: None)
     assert calls == []                                          # blocked site left alone (24 h)
+    # 2026-12-26: a restart forgot all of this, Lazada was read twice in one morning and showed its slider check.
+    monkeypatch.setattr(scrape, "_quiet_until", {})             # a new container: empty memory ...
+    monkeypatch.setattr(scrape, "_blocked_until", {})
+    scrape.load_state()                                         # ... which reads data/scrape_state.json at start-up
+    scrape.search("eggs", stores=stores, sleep=lambda s: None)
+    assert calls == []
+    scrape.search("rice", stores=stores, sleep=lambda s: None)  # another search has its own day
+    assert [u.split("/")[2] for u in calls] == ["www.lazada.sg"]
+
+
+def test_fairprice_search_is_never_read():
+    """The owner's rule (2026-10-08): "/search stays off (robots.txt disallows it)". It was loaded 120 times a day until 2027-01-01."""
+    assert not any("fairprice" in url for url, *_ in scrape.STORES.values())
+
+
+def test_review_findings_2027_01_01(monkeypatch, tmp_path):
+    import json
+    import time
+    from datetime import timedelta
+
+    from smh import web
+    usual = {"u": 3.3}
+    assert web.cheaper(dict(url="u", price=3.3, promo="Any 2 at $5"), usual) is None     # a multi-buy is not "usual price"
+    assert web.cheaper(dict(url="u", price=3.3, promo="Save $1"), usual) is False
+    assert web.cheaper(dict(url="u", price=2.5, promo="Any 2 at $4"), usual) is True
+    # a block written by another process (a manual refresh) survives this process's next write
+    state = tmp_path / "scrape_state.json"
+    monkeypatch.setattr(scrape, "STATE", state)
+    monkeypatch.setattr(scrape, "_blocked_until", {})
+    monkeypatch.setattr(scrape, "_quiet_until", {})
+    state.write_text(json.dumps({"blocked_until": {"www.lazada.sg": time.time() + 999}}))
+    scrape._quiet("https://x.test/a")
+    assert "www.lazada.sg" in json.loads(state.read_text())["blocked_until"] and scrape.blocked("https://www.lazada.sg/x")
+    # an empty page may be a slow render: quiet for hours; a page full of other products: for the day
+    for md, hours in ((scrape.NOTHING, 6), ("[$2.10 Xiao Bai Cai 200g](https://coldstorage.com.sg/product/x)", 20)):
+        monkeypatch.setattr(scrape, "_quiet_until", {})
+        monkeypatch.setattr(scrape, "STATE", None)
+        monkeypatch.setattr(scrape, "fetch", lambda url, line, sleep, route: md)
+        scrape.search("bak kwa", stores={"Cold Storage": ("https://coldstorage.com.sg/s?q={}", scrape.CS_LINE, "jina")}, sleep=lambda s: None)
+        assert round((scrape._quiet_until["https://coldstorage.com.sg/s?q=bak%20kwa"] - time.time()) / 3600) == hours
+    # an item nobody sells this week: the last price, weeks old, is not today's best
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(scrape, "search", lambda q, full=True: [])
+    events = []
+    monkeypatch.setattr(serve.vault, "log_event", lambda icon, *a: events.append((icon, a[0])))
+    app = serve.App()
+    app.store.save_config({"staples": ["rice"], "brands": {}})
+    row = scrape.parse(MD)[0]
+    app.store.save(date.today() - timedelta(days=9), "rice", [row])
+    app.refresh(full=False, sleep=lambda s: None)
+    assert ("⚠️", "no data") in events
+
+
+def test_a_429_from_jina_stops_the_site_by_every_route(monkeypatch):
+    import urllib.error
+    asked = []
+
+    def too_many(req, timeout=0):
+        asked.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 429, "slow down", {}, None)
+    monkeypatch.setattr(scrape, "_blocked_until", {})
+    monkeypatch.setattr(scrape, "STATE", None)
+    monkeypatch.setattr(scrape.urllib.request, "urlopen", too_many)
+    monkeypatch.setattr(scrape, "browser_md", lambda url, cards=False: asked.append("browser"))
+    for _ in range(2):
+        assert scrape.fetch("https://coldstorage.com.sg/search?q=eggs", scrape.CS_LINE, lambda s: None) == ""
+    assert len(asked) == 1   # no browser, and no second question to Jina
+
+
+def test_a_search_with_nothing_is_asked_once_a_day_and_the_hourly_check_never_opens_the_browser(monkeypatch):
+    """2027-01-01: Cold Storage has no bak kwa and answers "choy sum" with xiao bai cai. Jina cannot read those pages, so every
+    pass opened the NAS browser for six such searches: about 144 loads a day for nothing (161 on 2026-12-26, the day the
+    site answered 403)."""
+    monkeypatch.setattr(scrape, "_quiet_until", {})
+    monkeypatch.setattr(scrape, "_blocked_until", {})
+    monkeypatch.setattr(scrape, "STATE", None)
+    monkeypatch.setattr(scrape, "ALSO", {})
+    jina, browser = [], []
+    pages = {"bak": "", "choy": "[$2.10 SG Farmer's Market Xiao Bai Cai Singapore 200g](https://coldstorage.com.sg/product/xbc)",
+             "tart": "[$21.90 Glory Pineapple Tarts Round Shape 650g](https://coldstorage.com.sg/product/tart)"}
+    monkeypatch.setattr(scrape, "_jina", lambda url, line, sleep: jina.append(url) or "")
+    monkeypatch.setattr(scrape, "browser_md", lambda url, cards=False: browser.append(url) or next(v for k, v in pages.items() if k in url))
+    one = {"Cold Storage": ("https://coldstorage.com.sg/search?q={}", scrape.CS_LINE, "jina")}
+    look = lambda q, full: scrape.search(q, stores=one, sleep=lambda s: None, full=full)   # noqa: E731
+    assert look("bak kwa", False) == [] and browser == []            # the hourly check: Jina only
+    assert look("bak kwa", True) == [] and len(browser) == 1         # a full refresh looks with the browser: no products
+    asked = len(jina)
+    assert look("bak kwa", True) == [] and look("bak kwa", False) == [] and (len(browser), len(jina)) == (1, asked)   # not again today
+    assert look("choy sum", True) == [] and look("choy sum", True) == [] and len(browser) == 2    # products, none of them choy sum: same
+    assert [r["name"] for r in look("pineapple tart", True)] == ["Glory Pineapple Tarts Round Shape 650g"]
+    assert len(look("pineapple tart", True)) == 1 and len(browser) == 4     # a page that has the item is read at every full refresh
+    monkeypatch.setattr(scrape, "browser_md", lambda url, cards=False: browser.append(url))     # browser down or site blocked: None
+    assert look("eggs", True) == [] and look("eggs", True) == [] and len(browser) == 6         # nothing learned: asked again
+
+
+def test_one_full_refresh_reads_the_promotions_page_once_and_a_waiting_check_decides_late(monkeypatch, tmp_path):
+    from smh import flyers
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(scrape, "search", lambda q, full=True: [])
+    reads = []
+    monkeypatch.setattr(flyers, "fairprice", lambda staples: reads.append(1) or [])
+    for name in ("shengsiong", "prime", "giant", "singpromos"):
+        monkeypatch.setattr(flyers, name, lambda *a, **k: [])
+    app = serve.App()
+    app.store.save_config({"staples": ["rice"], "brands": {}})
+    app.refresh(full=True, sleep=lambda s: None)
+    assert reads == [1]                   # was 2: once for the price rows and once more for the flyers tab
+    seen = []
+    monkeypatch.setattr(app, "_refresh", lambda full, sleep: seen.append((full, app.lock.locked())) or {})
+    app.refresh(full=lambda: False)
+    assert seen == [(False, True)]        # "full?" is asked with the lock held: a check that waited behind the daily update does not repeat it
+
+
+def test_a_promotion_is_judged_against_the_products_own_usual_price(tmp_path):
+    """2027-01-01: 186 promotions on the page, 26 of them really below what the same product cost over the last 4 weeks."""
+    from datetime import timedelta
+    from smh import web
+    st = Store(tmp_path)
+    st.save_config({"staples": ["rice"], "brands": {}})
+    row = lambda name, key, price, promo, was=None: dict(store="FairPrice", name=name, price=price, was=was, promo=promo,  # noqa: E731
+                                                         url="https://www.fairprice.com.sg/product/" + key, unit_price=price / 50,
+                                                         unit="/100g", image="", sold=None)
+    day = date(2026, 12, 31)
+    for k in range(1, 15):                # two weeks of history: one always "on offer" at $8, one at its honest $10
+        st.save(day - timedelta(days=k), "rice", [row("Always On Offer Rice 5kg", "a", 8.0, "Save $2", 10.0), row("Honest Rice 5kg", "b", 10.0, "")])
+    st.save(day, "rice", [row("Always On Offer Rice 5kg", "a", 8.0, "Save $2", 10.0), row("Honest Rice 5kg", "b", 8.5, "Save $1.50", 10.0),
+                          row("Plain Rice 5kg", "c", 7.5, "")])
+    assert st.usual("rice", day) == {"https://www.fairprice.com.sg/product/a": 8.0, "https://www.fairprice.com.sg/product/b": 10.0}
+    assert web.staple_data(st, "rice", [])["deal"]["name"] == "Honest Rice 5kg"     # the real drop, though the other is cheaper per kg
+    st.db.close()
+    promo = web.page(tmp_path).split('id="promo"')[1].split("</section>")[0]
+    assert promo.index("Honest Rice") < promo.index("Always On Offer")              # really cheaper first
+    assert "cheaper than usual" in promo and "usual price" in promo
+
+
+def test_the_vault_names_the_pages_winner_not_the_first_row(monkeypatch, tmp_path):
+    """2027-01-01: the log's "best" was the first row of the search, wrong for 6 of 19 items that day (Milo under milk; a
+    green tea under waxed sausage, whose offer was then logged as a new promotion on sausage)."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    row = lambda name, key, price, up, unit, promo="": dict(store="FairPrice", name=name, price=price, was=None, promo=promo,  # noqa: E731
+                                                            url="https://www.fairprice.com.sg/product/" + key, unit_price=up, unit=unit,
+                                                            image="", sold=None)
+    rows = [row("Pokka Green Tea 1.5L", "tea", 1.5, 0.10, "/100ml", "Any 2 at $2.50"),        # another unit: it cannot win
+            row("Golden Bridge Waxed Sausage 250g", "ws1", 6.0, 2.4, "/100g"),
+            row("Kam Yen Jan Waxed Sausage 300g", "ws2", 9.0, 3.0, "/100g", "Save $1")]
+    monkeypatch.setattr(scrape, "search", lambda q, full=True: rows if q == "waxed sausage" else [])
+    logged = []
+    monkeypatch.setattr(serve.vault, "log_event", lambda emoji, what, detail="", entity=None: logged.append((emoji, what, detail)))
+    app = serve.App()
+    app.store.save_config({"staples": ["waxed sausage"], "brands": {}})
+    app.refresh(full=False, sleep=lambda s: None)
+    best = next(d for e, w, d in logged if e == "🔎" and w == "waxed sausage")
+    assert "Golden Bridge" in best and "Green Tea" not in best
+    today = datetime.now(serve.vault.TZ).date()
+    assert app.store.new_promo_urls(today) == {"https://www.fairprice.com.sg/product/ws2"}   # the tea's offer is not news on sausage

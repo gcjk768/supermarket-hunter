@@ -110,7 +110,7 @@ def write_home() -> None:
         reports = sorted((p.stem for p in (r / "Reports").rglob("*.md")), reverse=True)[:7] if (r / "Reports").is_dir() else []
         lines = ["---", "tags: [active]", f"updated: {now:%Y-%m-%d}", "---", "# Supermarket Hunter", "",
                  "Written by Supermarket Hunter, the family grocery price web page on the home NAS (http://<nas-ip>:8790). "
-                 "Prices come from Cold Storage (Jina Reader) and FairPrice (the NAS Playwright browser), flyers from the other "
+                 "Prices come from Cold Storage (Jina Reader) and RedMart (the NAS Playwright browser), FairPrice's promotions page, flyers from the other "
                  "stores. Nothing is sent anywhere; this vault is the record of every movement.", "",
                  "- `Activity/YYYY/MM/` · the movement log: refreshes, every staple's result, new promotions, browser fetches "
                  "and blocks, flyers, logos, page visits, errors",

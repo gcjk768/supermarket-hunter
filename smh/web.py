@@ -41,6 +41,7 @@ STORE_INFO = {
 }
 WORDMARK = {"Cold Storage", "Sheng Siong", "Hao Mart"}   # wide logos that already spell the name: shown alone in the list
 WHY_NO_PRICES = {   # stores whose shelf prices the page cannot show, and why (see docs/vault/Scraping Playbook.md)
+    "FairPrice": "it asks automatic readers to stay out of its product search, so only its promotions page is read",
     "Sheng Siong": "its online shop sits behind an anti-bot check, which we never get around",
     "Giant": "its online shop moved to the foodpanda app",
     "Prime": "it has no online shop; its weekly flyer is read instead",
@@ -81,8 +82,7 @@ def ensure_logos(data_dir: Path) -> None:
             continue
         try:
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (supermarket-hunter; family page)"}),
-                                            timeout=30) as r:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": scrape.UA}), timeout=30) as r:
                     ctype = r.headers.get_content_type()
                     body = r.read(500_001)
             except Exception as ex:   # noqa: BLE001  e.g. a server missing part of its certificate chain: let the NAS browser try
@@ -118,21 +118,34 @@ def store_of(url: str) -> str:
     return next((s for h, s in HOSTS.items() if host.endswith(h)), host or "Shop")
 
 
+MULTI = re.compile(r"(?i)\bany \d|\bbuy \d|\b\d+ for \$")   # "Any 2 at $5": the saving is not in the shelf price
+
+
+def cheaper(r: dict, usual: dict[str, float]) -> bool | None:
+    """Is this price really below the product's own usual price (Store.usual: its 4-week median), by 5% or more?
+    None = too new to say, or a multi-buy offer whose saving the shelf price does not show. Most "promotions" are the usual price with a sticker on it (160 of 186 on 2027-01-01)."""
+    u = usual.get(r["url"])
+    if u is None:
+        return None
+    return True if r["price"] <= 0.95 * u else None if MULTI.search(r["promo"] or "") else False
+
+
 def staple_data(st: Store, staple: str, brands: list[str]) -> dict | None:
     """Latest saved rows for one staple -> winner, best per store, one deal, the rest, price change, 8-week low."""
     day = st.db.execute("SELECT MAX(day) d FROM prices WHERE query=?", (staple,)).fetchone()["d"]
     if not day:
         return None
-    # each store's own latest run (today or yesterday): the 3-hourly refresh reads Cold Storage only, so after midnight
-    # FairPrice's rows are still yesterday's until the 08:00 run, and must not vanish from the page
+    # each store's own latest run (today or yesterday): the regular checks read Cold Storage only, so after midnight
+    # RedMart's rows are still yesterday's until the 08:00 run, and must not vanish from the page
     recent = [dict(r, store=store_of(r["url"])) for r in st.db.execute(
         "SELECT * FROM prices WHERE query=? AND day>=date(?, '-1 day') ORDER BY unit_price IS NULL, unit_price", (staple, day))]
     latest = {}
     for r in recent:
         latest[r["store"]] = max(latest.get(r["store"], ""), r["day"])
     rows = [r for r in recent if r["day"] == latest[r["store"]]]
-    # rows saved before the relevance and sponsored filters existed (or were fixed) are dropped here too
-    rows = [r for r in rows if scrape.relevant(r["name"], staple) and not scrape.SKIP.search(r["name"])]
+    # rows saved before the relevance, sponsored and marketplace filters existed (or were fixed) are dropped here too
+    rows = [r for r in rows if scrape.relevant(r["name"], staple) and not scrape.SKIP.search(r["name"])
+            and not (r["store"] == "RedMart" and scrape.MARKETPLACE.search(r["name"]))]
     if not rows:
         return None
     stores = sorted({r["store"] for r in rows}, key=lambda s: cards.STORE_ORDER.index(s) if s in cards.STORE_ORDER else 99)
@@ -148,14 +161,17 @@ def staple_data(st: Store, staple: str, brands: list[str]) -> dict | None:
     bests = [cards.best_of([r for r in rows if r["store"] == s and r["unit"] == own]
                            or [r for r in rows if r["store"] == s], brands) for s in stores]
     winner = min(bests, key=lambda r: (r["unit"] != own, r["unit_price"] if r["unit_price"] is not None else 1e9))
-    deal = next((r for r in rows if (r["promo"] or r["was"]) and r not in bests and cards.near(r, winner)), None)
+    d = date.fromisoformat(day)
+    usual = st.usual(staple, d)
+    # the one "on offer" card: a price really below the product's usual one first, else the cheapest promotion
+    deals = [r for r in rows if (r["promo"] or r["was"]) and r not in bests and cards.near(r, winner)]
+    deal = next((r for r in deals if cheaper(r, usual)), deals[0] if deals else None)
     shown = bests + ([deal] if deal else [])
     # the rest, cheapest per unit first; same unit and at most 2x the best (cards.near) so egg white never lists under eggs
     more = [r for r in rows if r not in shown and cards.near(r, winner)][:max(0, PER_STAPLE - len(shown))]
-    d = date.fromisoformat(day)
     low = st.low(winner["url"], d)
     return dict(day=day, winner=winner, others=[b for b in bests if b is not winner], deal=deal, more=more, count=len(rows), rows=rows,
-                prev=st.previous(staple, d).get(winner["url"]),
+                usual=usual, prev=st.previous(staple, d).get(winner["url"]),
                 stock=low is not None and winner["unit_price"] is not None and winner["unit_price"] <= low - 0.005, low=low)
 
 
@@ -259,29 +275,34 @@ def staple_panel(pid: str, staple: str, d: dict | None, brands: list[str], steps
 
 def promo_panel(staples: list[str], datas: dict, cfg: dict, new_urls: set[str], steps: str) -> str:
     """Every current promotion on the staples that is in the same ballpark as the best value (no egg white under eggs),
-    grouped under one heading per staple; inside a group new ones (first seen today) first, then the biggest saving."""
-    seen, groups, n_new, stores, top = set(), [], 0, set(), 0   # top = biggest saving, in percent
+    grouped under one heading per staple; inside a group the ones really cheaper than the product's usual price first,
+    then new ones (first seen today), then the biggest saving."""
+    seen, groups, n_new, n_real, stores, top = set(), [], 0, 0, set(), 0   # top = biggest saving, in percent
     for s_ in staples:
         d, items = datas.get(s_), []
         for r in (d["rows"] if d else []):
             if (r["promo"] or r["was"]) and r["url"] not in seen and cards.near(r, d["winner"]):
                 seen.add(r["url"])
                 saving = (r["was"] - r["price"]) / r["was"] if r["was"] else 0
-                items.append((r["url"] not in new_urls, -saving, r))
+                real = cheaper(r, d["usual"])   # True / False / None (too new to say)
+                label = " · ".join(x for x in ("🆕 new today" if r["url"] in new_urls else "",
+                                               {True: "cheaper than usual", False: "usual price"}.get(real, "")) if x)
+                items.append((not real, r["url"] not in new_urls, -saving, r, label))
                 top = max(top, round(100 * saving))
         if items:
-            items.sort(key=lambda t: t[:2])
+            items.sort(key=lambda t: t[:3])
             groups.append((s_, items))
-            n_new += sum(1 for t in items if not t[0])
-            stores |= {t[2]["store"] for t in items}
+            n_new += sum(1 for t in items if not t[1])
+            n_real += sum(1 for t in items if not t[0])
+            stores |= {t[3]["store"] for t in items}
     total = sum(len(i) for _, i in groups)
     order = sorted(stores, key=lambda x: cards.STORE_ORDER.index(x) if x in cards.STORE_ORDER else 99)
     sub = (f"{total} promotions on your staples" + (f" at {', '.join(order)}" if order else "") + (f" · 🆕 {n_new} new today" if n_new else "")
-           + " · biggest saving first")
+           + f" · {n_real} really cheaper than usual, shown first")
     em = lambda s_: cards.EMOJI.get(s_, "🛒")   # noqa: E731
     cells = "".join(
         f'<h3 class="grp" data-p>{em(s_)} {esc(s_.title())}<small>{len(items)} on offer</small></h3>'
-        + grid_html([cell(r, "🆕 new today" if not old else "", cfg["brands"].get(s_, []), em(s_)) for old, _, r in items], "grid")
+        + grid_html([cell(r, label, cfg["brands"].get(s_, []), em(s_)) for *_, r, label in items], "grid")
         for s_, items in groups)
     stat = lambda key, n, label, suf="": (   # noqa: E731  a headline number: counts up, click to see how it is made
         f'<button type="button" class="stat" data-p data-how="{key}"><b data-count="{n}">{n}{suf}</b><span>{label}</span></button>')
@@ -308,7 +329,7 @@ def most_bought_panel(items: list[str], datas: dict, cfg: dict, steps: str) -> s
     best.sort(key=lambda t: -t[0])
     cells = [cell(r, f"🔥 {sold_text(n)} sold", cfg["brands"].get(s_, []), cards.EMOJI.get(s_, "🛒")) for n, s_, r in best[:10]]
     body = (f'<div class="shelf shelf-store"><div>{grid_html(cells)}</div></div>' if cells
-            else '<p class="empty">No sales counts yet: RedMart is read every 3 hours in the daytime.</p>')
+            else '<p class="empty">No sales counts yet: RedMart is read once a day, in the morning.</p>')
     return panel("top", "🔥", "Most bought", "最畅销", "RedMart's best sellers among your items · how many each has sold on RedMart",
                  body, steps)
 
@@ -350,7 +371,9 @@ def store_panel(pid: str, store: str, staples: list[str], datas: dict, cfg: dict
             cells.append(cell(b, label, cfg["brands"].get(s, []), cards.EMOJI.get(s, "🛒")))
     if cells:
         got = max((r["day"] for s in staples for r in (datas.get(s) or {"rows": []})["rows"] if r["store"] == store), default="")
-        sub = (f"Best value at {esc(store)} for each staple · 🏆 = cheapest of all the stores"
+        what = (f"From {esc(store)}'s promotions page only, not its whole shop" if store in WHY_NO_PRICES
+                else f"Best value at {esc(store)} for each staple")
+        sub = (f"{what} · 🏆 = cheapest of all the stores"
                + (f' <span class="asof">· read {date.fromisoformat(got):%a %d %b}</span>' if got else ""))
         body = f'<div class="shelf shelf-store"><div>{grid_html(cells)}</div></div>'
         extra = ""
@@ -852,11 +875,11 @@ var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches, root=document
 var LOGOS=@@logos@@, first='@@first@@';
 /* what each headline number means; every sentence is what smh/web.py, cards.py and store.py do */
 var HOW={
-  promos:'Products on a promotion right now: the shop shows a was-price or its own promo wording. Only items in the same ballpark as the best value for that item (same unit, at most 2x its price per 100g), each product counted once.',
+  promos:'Products on a promotion right now: the shop shows a was-price or its own promo wording. Only items in the same ballpark as the best value for that item (same unit, at most 2x its price per 100g), each product counted once. "Cheaper than usual" means the price is at least 5% below what this same product usually cost in the last 4 weeks (its middle price); those come first. "Usual price" means the promotion price is what it has cost all along. No label: the product is too new to say, or the offer is for buying several.',
   'new':'Promotions first seen today. The app saves the day it first sees each promotion; this counts the ones saved with today\'s date.',
   top:'The biggest cut among these promotions: (was-price minus price now) divided by the was-price. Only items that show a was-price count.',
   stores:'How many supermarkets have at least one of these promotions.',
-  compared:'Products read from the stores for this item in their latest run (today or yesterday), after dropping products that are not really this item, for example egg white under eggs.',
+  compared:'Products read from the stores for this item in their latest run (today or yesterday), after dropping products that are not really this item, for example egg white under eggs, and other sellers that show up inside RedMart\'s results.',
   best:'Best value: each store\'s best pick (a trusted brand first, when it has one) is ranked by price per 100g / 100ml / piece, and the cheapest wins. The big number is the pack price. The arrow compares the unit price with the previous saved price for this product.',
   stock:'Stock up: the unit price is lower than any price this product had in the 8 weeks before the latest run.'};
 /* 1. relative "ago" next to the update chip */

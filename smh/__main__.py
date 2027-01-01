@@ -14,8 +14,9 @@ def main(argv: list[str]) -> int:
         serve.main()
     elif cmd == "refresh":   # full refresh now (what the 08:00 job does)
         print(serve.App().refresh(full=True))
-    elif cmd == "ask":   # quick look from the shell: cheapest per unit first
-        for r in scrape.search(" ".join(argv[1:]))[:10]:
+    elif cmd == "ask":   # quick look from the shell: Cold Storage through Jina only, so it never uses up RedMart's one read a day
+        scrape.load_state(serve.Path(os.environ.get("DATA_DIR", "data")) / "scrape_state.json")
+        for r in scrape.search(" ".join(argv[1:]), full=False)[:10]:
             print(f"{cards.money(r['price']):>8}  {cards.unit(r):>14}  {r['store']:<12} {r['name'][:60]}  {r['promo']}")
     elif cmd == "health":   # unhealthy = a real problem; NAS Doctor watches container health and alerts the owner
         problem = serve.health_problem(serve.Path(os.environ.get("DATA_DIR", "data")), int(os.environ.get("WEB_PORT", "8000")))

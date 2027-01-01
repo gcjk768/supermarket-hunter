@@ -1,6 +1,6 @@
 """Background jobs that keep the family web page fresh. Nothing is sent anywhere: the web page is the only output.
 Env: REPORT_AT ("daily 08:00" SGT: the daily update, every store + flyers, must happen), PROMO_CHECK_HOURS (how often to
-check for something new, default 1 h), FULL_EVERY_HOURS (every store + flyers this often between 07:00 and 22:00, default 3),
+check for something new, default 1 h), FULL_EVERY_HOURS (every store + flyers this often between 09:00 and 22:00, default 3),
 DATA_DIR, VAULT_DIR, WEB_PORT."""
 from __future__ import annotations
 
@@ -24,46 +24,54 @@ class App:
         self.store = Store(Path(os.environ.get("DATA_DIR", "data")))
         self.lock = threading.Lock()   # the daily update and the regular checks take turns, never overlap
         self.last_full = last_daily(self.store.cfg_path.parent)   # when every store + flyers were last read
+        scrape.load_state(self.store.cfg_path.parent / "scrape_state.json")   # what was read today, what is blocked
 
-    def refresh(self, full: bool = True, sleep=time.sleep) -> dict[str, int]:
+    def refresh(self, full=True, sleep=time.sleep) -> dict[str, int]:
+        """full may be a function: it is asked once the lock is held, so a regular check that waited behind the daily
+        update does not run the whole full refresh a second time."""
         with self.lock:
-            return self._refresh(full, sleep)
+            return self._refresh(full() if callable(full) else full, sleep)
 
     def _refresh(self, full: bool = True, sleep=time.sleep) -> dict[str, int]:
-        """Search every staple and save the rows. full = also the daily-only stores (FairPrice via the NAS browser) and the
-        flyer sources. New promos near the best value are marked in `alerts`, so the page can show 🆕 on the day they appear."""
+        """Search every staple and save the rows. full = also the once-a-day store (RedMart via the NAS
+        browser) and the flyer sources. New promos near the best value are marked in `alerts`, so the page can show 🆕
+        on the day they appear."""
         cfg, today = self.store.config(), datetime.now(vault.TZ).date()
+        scrape.load_state()   # again: a manual `smh refresh` in another process may have read the once-a-day stores
         vault.log_event("🛒", "refresh started", f"{'full' if full else 'prices'} · {len(cfg['staples'])} staples")
-        try:   # FairPrice /promotions page (named exception): promo rows for the staples, read through Jina
-            fp_rows = [i["row"] for i in flyers.fairprice(cfg["staples"]) if i["staple"]] if full else []
+        fp_items = None   # FairPrice /promotions page (named exception), read through Jina: once per refresh, used twice
+        try:
+            fp_items = flyers.fairprice(cfg["staples"]) if full else []
         except Exception as ex:   # noqa: BLE001
             log.warning("FairPrice promotions rows skipped: %s", ex)
-            fp_rows = []
+        fp_rows = [i["row"] for i in fp_items or [] if i["staple"]]   # promo rows for the staples
         counts, table, per_store = {}, [], {}
-        if full:
-            scrape.start_pass()   # once-a-day stores (RedMart) join this pass only if not read in the last 20 h
         for f in festive.active(today):
             vault.log_event(f["emoji"], f"festive season: {f['name']}", f"{f['day']:%a %d %b} – searching {', '.join(f['items'])}")
         for staple in list(dict.fromkeys(cfg["staples"] + festive.terms(today))):   # staples + this season's festive items
             rows = scrape.search(staple, full=full) + [r for r in fp_rows if flyers._match(r["name"], [staple])]
             rows.sort(key=lambda r: r["unit_price"] if r["unit_price"] is not None else 1e9)
             self.store.save(today, staple, rows)
-            promos = 0
+            # "best" and the promo count are what the page shows (own unit, strays dropped, every store's latest run), not
+            # the first row of this search: that named Milo under milk and logged a green tea's offer as a new promotion
+            # on sausage. A store read earlier today (RedMart) still counts in a later refresh.
+            d = web.staple_data(self.store, staple, cfg["brands"].get(staple, []))
+            # a day older than yesterday is not news: say "no data", never log an old price as today's best
+            b = d["winner"] if d and d["day"] >= (today - timedelta(days=1)).isoformat() else None
             for r in rows:
                 per_store.setdefault(r["store"], {}).setdefault(staple, 0)
                 per_store[r["store"]][staple] += 1
-                if (r["promo"] or r["was"]) and cards.near(r, rows[0]):
-                    promos += 1
+                if b and (r["promo"] or r["was"]) and cards.near(r, b):
                     key = r["promo"] or f"was {r['was']}"
                     if not self.store.promo_seen(r["url"], key, today):
                         self.store.promo_mark(r["url"], key, today)   # first seen today -> 🆕 on the Promotions tab
                         vault.log_event("🆕", "new promotion", f"{r['name'][:60]} · {cards.money(r['price'])} · {key} · {r['store']}", staple)
-            if rows:
-                b = rows[0]
+            if b:
+                promos = sum(1 for r in d["rows"] if (r["promo"] or r["was"]) and cards.near(r, b))
                 by_store = ", ".join(f"{st_} {n}" for st_, n in sorted({r["store"]: sum(1 for x in rows if x["store"] == r["store"])
                                                                          for r in rows}.items()))
-                vault.log_event("🔎", staple, f"{len(rows)} products ({by_store}) · best {cards.money(b['price'])} "
-                                              f"{b['name'][:50]} · {b['store']} · {promos} promos", staple)
+                vault.log_event("🔎", staple, f"{len(rows)} products read" + (f" ({by_store})" if rows else "")
+                                + f" · best {cards.money(b['price'])} {b['name'][:50]} · {b['store']} · {promos} promos", staple)
                 vault.history(staple, f"best {cards.money(b['price'])} ({cards.unit(b)}) {b['name'][:60]} · {b['store']}",
                               f"Best value for {staple}.")
                 table.append(f"| {staple} | {b['name'][:50]} | {cards.money(b['price'])} | {cards.unit(b)} | {b['store']} | {promos} |")
@@ -79,7 +87,7 @@ class App:
             vault.report("Daily prices", "| Staple | Best value | Price | Per unit | Store | Promos |\n|---|---|---|---|---|---|\n"
                          + "\n".join(table))
             try:
-                sections = flyers.collect(cfg["staples"], self.store.cfg_path.parent, sleep)
+                sections = flyers.collect(cfg["staples"], self.store.cfg_path.parent, sleep, fp_items)
                 web.save_flyers(self.store.cfg_path.parent, sections)
                 for src, items in sections.items():
                     vault.log_event("📰", f"flyers {src}", f"{len(items)} item(s), {sum(1 for i in items if i.get('staple'))} on the staples")
@@ -174,17 +182,19 @@ def scheduler(app: App, spec: str, tries: int = 3, retry_s: float = 1800) -> Non
 
 
 def full_due(now: datetime, last_full: datetime | None, every_h: float) -> bool:
-    """Every store + flyers again? Daytime only (07:00-22:00), at most every `every_h` hours."""
-    return every_h > 0 and 7 <= now.hour <= 22 and (last_full is None or now - last_full >= timedelta(hours=every_h))
+    """Every store + flyers again? Daytime only (09:00-22:00), at most every `every_h` hours. The morning belongs to the
+    08:00 daily update: a check at 07:55 used to run the whole full refresh, and the daily update repeated it at once."""
+    return every_h > 0 and 9 <= now.hour <= 22 and (last_full is None or now - last_full >= timedelta(hours=every_h))
 
 
 def price_watcher(app: App, hours: float, full_every: float = 3) -> None:
     """Regular checks so anything new reaches the page without waiting for tomorrow: Cold Storage every `hours`
-    (cheap, through Jina); every store and the flyers every `full_every` hours in the daytime (the NAS browser stays gentle)."""
+    (cheap, through Jina only); the flyers and Cold Storage's browser fallback every `full_every` hours in the daytime.
+    RedMart is read once a day (scrape.ONCE_A_DAY), normally by the 08:00 daily update."""
     time.sleep(120)   # let the container settle / avoid clashing with a refresh at start-up
     while True:
         try:
-            app.refresh(full=full_due(datetime.now(vault.TZ), app.last_full, full_every))
+            app.refresh(full=lambda: full_due(datetime.now(vault.TZ), app.last_full, full_every))
         except Exception:   # noqa: BLE001
             log.exception("regular check failed")
             vault.log_event("❌", "regular check failed", "see container log")
