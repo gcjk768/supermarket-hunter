@@ -132,6 +132,23 @@ def test_claude_parse():
         assert "limit" in str(ex)
 
 
+def test_a_claude_call_has_only_the_tools_it_names(tmp_path):
+    """No allow rule and no deny-list: with --allowedTools Read the flyer reader could open any file (2027-01-01)."""
+    from types import SimpleNamespace
+    from smh import claude
+    seen = []
+
+    def runner(cmd, **kw):
+        seen.append((cmd, kw["cwd"]))
+        return SimpleNamespace(stdout='{"type":"result","subtype":"success","is_error":false,"structured_output":{}}', stderr="", returncode=0)
+    claude.ask("p", {}, tmp_path / "flyer", allowed="Read", runner=runner)
+    claude.ask("p", {}, tmp_path, runner=runner)
+    (reader, cwd), (plain, _) = seen
+    assert reader[reader.index("--tools") + 1] == "Read" and cwd == str(tmp_path / "flyer")
+    assert plain[plain.index("--tools") + 1] == ""
+    assert not {"--allowedTools", "--add-dir"} & set(reader + plain)
+
+
 def test_schedule():
     assert serve.next_run("mon 08:00", datetime(2026, 10, 8, 9, 0)) == datetime(2026, 10, 12, 8, 0)   # Thu -> next Mon
     assert serve.next_run("thu 10:00", datetime(2026, 10, 8, 9, 0)) == datetime(2026, 10, 8, 10, 0)   # later today

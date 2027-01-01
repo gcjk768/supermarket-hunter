@@ -11,7 +11,6 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
-NO_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,Agent,NotebookEdit,WebSearch,WebFetch,TodoWrite,Task"
 LIMIT = re.compile(r"hit your (session|weekly|Opus|Sonnet) limit|usage limit|rate limit reached", re.I)
 
 
@@ -49,11 +48,11 @@ def ask(prompt: str, schema: dict, cwd: Path, *, allowed: str = "", max_turns: i
     """One call -> dict matching `schema`. allowed="Read" lets the model open image files inside cwd."""
     cmd = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
            "--permission-mode", "dontAsk", "--permission-prompts", "none", "--strict-mcp-config",
-           "--no-session-persistence", "--model", MODEL, "--max-turns", str(max_turns)]
-    if allowed:
-        cmd += ["--allowedTools", allowed, "--disallowedTools", ",".join(t for t in NO_TOOLS.split(",") if t not in allowed.split(","))]
-    else:
-        cmd += ["--tools", "", "--disallowedTools", NO_TOOLS]
+           "--no-session-persistence", "--model", MODEL, "--max-turns", str(max_turns),
+           # --tools is the whole tool list ("" = none). No --allowedTools, on purpose: an allow rule for Read opens
+           # every file this user can read, and a deny-list leaves every tool it does not name (16 tools and two files
+           # outside cwd in the marker test of 2027-01-01). Without a rule, Read works inside cwd and nowhere else.
+           "--tools", allowed]
     env = {**os.environ, "DISABLE_AUTOUPDATER": "1"}
     cwd.mkdir(parents=True, exist_ok=True)
     try:
